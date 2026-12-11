@@ -1,0 +1,630 @@
+{
+  "_doc": {
+    "purpose": "队列采集范围：按 CI 平台分流社区仓库，供 collect_queue.py 选 API",
+    "platforms": [
+      "codearts",
+      "gitcode",
+      "github"
+    ],
+    "source_community": "config\\community_repos.json",
+    "source_archive": "C:\\Users\\Administrator\\Downloads\\openlibing看板导出与不达标分析_参考包\\openlibing-pr-rca\\out\\archive"
+  },
+  "platforms": {
+    "codearts": [
+      {
+        "repo": "Ascend/AscendNPU-IR",
+        "community": "Ascend-CANN",
+        "runs": 1941,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/kupl",
+        "community": "HPCKit",
+        "runs": 31,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/hmpi",
+        "community": "HPCKit",
+        "runs": 15,
+        "mixed": null
+      },
+      {
+        "repo": "boostkit/Megascan",
+        "community": "boostkit",
+        "runs": 14,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "boostkit/kqmalloc",
+        "community": "boostkit",
+        "runs": 11,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/kunpeng-extension-for-pytorch",
+        "community": "HPCKit",
+        "runs": 11,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/hucx",
+        "community": "HPCKit",
+        "runs": 8,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/xucg",
+        "community": "HPCKit",
+        "runs": 7,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/kudnn",
+        "community": "HPCKit",
+        "runs": 4,
+        "mixed": null
+      },
+      {
+        "repo": "kunpengcompute/kuqcd",
+        "community": "HPCKit",
+        "runs": 4,
+        "mixed": null
+      }
+    ],
+    "gitcode": [
+      {
+        "repo": "Ascend/pytorch",
+        "community": "AscendForPyTorch",
+        "runs": 4610,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "cann/catlass",
+        "community": "Ascend-CANN",
+        "runs": 1335,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openUBMC/component_drivers",
+        "community": "openUBMC",
+        "runs": 805,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/mind-cluster",
+        "community": "MindCluster",
+        "runs": 769,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/MindIE-Motor",
+        "community": "MindIE",
+        "runs": 753,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msmodeling",
+        "community": "MindStudio",
+        "runs": 626,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "cann/ascend-transformer-boost",
+        "community": "Ascend-CANN",
+        "runs": 501,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/torchair",
+        "community": "AscendForPyTorch",
+        "runs": 479,
+        "mixed": null
+      },
+      {
+        "repo": "cann/sip",
+        "community": "Ascend-CANN",
+        "runs": 477,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/op-plugin",
+        "community": "AscendForPyTorch",
+        "runs": 465,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msprof",
+        "community": "MindStudio",
+        "runs": 387,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "cann/shmem",
+        "community": "Ascend-CANN",
+        "runs": 366,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/MindSpeed-MM",
+        "community": "MindSpeed",
+        "runs": 315,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/MindIE-SD",
+        "community": "MindIE",
+        "runs": 306,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msprobe",
+        "community": "MindStudio",
+        "runs": 273,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msinsight",
+        "community": "MindStudio",
+        "runs": 259,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openUBMC/webui",
+        "community": "openUBMC",
+        "runs": 257,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/DrivingSDK",
+        "community": "MindSpeed",
+        "runs": 210,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/libmcpp",
+        "community": "openUBMC",
+        "runs": 192,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/devmon",
+        "community": "openUBMC",
+        "runs": 181,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/mssanitizer",
+        "community": "MindStudio",
+        "runs": 173,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/memfabric_hybrid",
+        "community": "BeiMing-I",
+        "runs": 166,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/IndexSDK",
+        "community": "MindCluster",
+        "runs": 164,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/TransformerEngineNPU",
+        "community": "MindSpeed",
+        "runs": 149,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/ascend-deployer",
+        "community": "MindCluster",
+        "runs": 146,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/MindSpeed-Ops",
+        "community": "MindSpeed",
+        "runs": 144,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/libroute_mapper",
+        "community": "openUBMC",
+        "runs": 131,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/MegatronAdaptor",
+        "community": "MindSpeed",
+        "runs": 121,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msprof-analyze",
+        "community": "MindStudio",
+        "runs": 113,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/RecSDK",
+        "community": "MindCluster",
+        "runs": 107,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/memcache",
+        "community": "BeiMing-I",
+        "runs": 104,
+        "mixed": null
+      },
+      {
+        "repo": "cann/catccos",
+        "community": "Ascend-CANN",
+        "runs": 104,
+        "mixed": null
+      },
+      {
+        "repo": "cann/ascend-boost-comm",
+        "community": "Ascend-CANN",
+        "runs": 101,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/MindSpeed",
+        "community": "MindSpeed",
+        "runs": 94,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/MindSpeed-Bridge",
+        "community": "MindSpeed",
+        "runs": 92,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/MindSpeed-LLM",
+        "community": "MindSpeed",
+        "runs": 90,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msmonitor",
+        "community": "MindStudio",
+        "runs": 89,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openeuler/ubs-engine",
+        "community": "BeiMing-I",
+        "runs": 89,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msopprof",
+        "community": "MindStudio",
+        "runs": 85,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/mspti",
+        "community": "MindStudio",
+        "runs": 82,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msopcom",
+        "community": "MindStudio",
+        "runs": 75,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openUBMC/sensor_mgmt",
+        "community": "openUBMC",
+        "runs": 64,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msboost",
+        "community": "MindStudio",
+        "runs": 57,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/MultimodalSDK",
+        "community": "MindCluster",
+        "runs": 54,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msdebug",
+        "community": "MindStudio",
+        "runs": 52,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openeuler/ubs-io",
+        "community": "BeiMing-I",
+        "runs": 52,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/bcal",
+        "community": "openUBMC",
+        "runs": 50,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/event_mgmt",
+        "community": "openUBMC",
+        "runs": 47,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/AgentSDK",
+        "community": "MindCluster",
+        "runs": 41,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/ipmi_mgmt",
+        "community": "openUBMC",
+        "runs": 40,
+        "mixed": null
+      },
+      {
+        "repo": "boostkit/KAE",
+        "community": "boostkit",
+        "runs": 39,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msserviceprofiler",
+        "community": "MindStudio",
+        "runs": 37,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openeuler/ubs-virt",
+        "community": "BeiMing-I",
+        "runs": 37,
+        "mixed": null
+      },
+      {
+        "repo": "openeuler/ubturbo",
+        "community": "BeiMing-I",
+        "runs": 34,
+        "mixed": null
+      },
+      {
+        "repo": "boostkit/Ultrascan",
+        "community": "boostkit",
+        "runs": 32,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msagent",
+        "community": "MindStudio",
+        "runs": 30,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "boostkit/KTAG",
+        "community": "boostkit",
+        "runs": 27,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/msopgen",
+        "community": "MindStudio",
+        "runs": 26,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/slime-ascend",
+        "community": "MindSpeed",
+        "runs": 25,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msmemscope",
+        "community": "MindStudio",
+        "runs": 21,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/mstx",
+        "community": "MindStudio",
+        "runs": 15,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/mskl",
+        "community": "MindStudio",
+        "runs": 12,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/mskpp",
+        "community": "MindStudio",
+        "runs": 12,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "Ascend/RAGSDK",
+        "community": "MindCluster",
+        "runs": 9,
+        "mixed": null
+      },
+      {
+        "repo": "openUBMC/dcmid",
+        "community": "openUBMC",
+        "runs": 8,
+        "mixed": null
+      },
+      {
+        "repo": "Ascend/msoptuner",
+        "community": "MindStudio",
+        "runs": 6,
+        "mixed": [
+          "codearts",
+          "gitcode"
+        ]
+      },
+      {
+        "repo": "openeuler/OmniStateStore",
+        "community": "BeiMing-I",
+        "runs": 6,
+        "mixed": null
+      },
+      {
+        "repo": "openeuler/ubs-atomic",
+        "community": "BeiMing-I",
+        "runs": 5,
+        "mixed": null
+      },
+      {
+        "repo": "openeuler/ubs-comm",
+        "community": "BeiMing-I",
+        "runs": 2,
+        "mixed": null
+      },
+      {
+        "repo": "openeuler/ham",
+        "community": "BeiMing-I",
+        "runs": 1,
+        "mixed": null
+      }
+    ],
+    "github": [
+      {
+        "repo": "vllm-project/vllm-ascend",
+        "community": "vllm-ascend",
+        "runs": 3317,
+        "mixed": null
+      },
+      {
+        "repo": "sgl-project/sglang",
+        "community": "SgLang",
+        "runs": 939,
+        "mixed": null
+      },
+      {
+        "repo": "triton-lang/triton-ascend",
+        "community": "Triton_Ascend",
+        "runs": 911,
+        "mixed": null
+      }
+    ]
+  },
+  "unknown": [
+    {
+      "repo": "openeuler/ubs-mem",
+      "community": "BeiMing-I",
+      "reason": "no-run-in-archive"
+    }
+  ]
+}

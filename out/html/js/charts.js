@@ -1,0 +1,3295 @@
+/* 资源运营看板 · 静态原型图表
+ * 约定：
+ * 1) 全部颜色从 CSS 变量读取（--chart-*），不在 JS 里硬编码品牌色
+ * 2) svg renderer + 关闭动画，保证静态截图与逐帧一致
+ * 3) tooltip 挂到 body，避免被 .panel 的 overflow 裁掉
+ * 4) 数据为空时给出可见的空状态，而不是留白
+ */
+(function () {
+  'use strict';
+
+  if (typeof echarts === 'undefined') {
+    return;
+  }
+
+  var root = document.documentElement;
+
+  function token(name, fallback) {
+    var value = getComputedStyle(root).getPropertyValue(name);
+    return (value && value.trim()) || fallback;
+  }
+
+  var C = {
+    series1: token('--chart-series-1', '#0969DA'),
+    series2: token('--chart-series-2', '#8250DF'),
+    series3: token('--chart-series-3', '#06B6D4'),
+    series4: token('--chart-series-4', '#BF3989'),
+    other: token('--chart-other', '#C3CEE0'),
+    accent: token('--chart-accent', '#0969DA'),
+    accent2: token('--chart-accent-2', '#8250DF'),
+    warning: token('--chart-warning', '#FAAD14'),
+    grid: token('--chart-grid', 'rgba(11,18,32,0.09)'),
+    axis: token('--chart-axis', '#64748B'),
+    label: token('--chart-label', '#64748B'),
+    tooltipBg: token('--chart-tooltip-bg', '#FFFFFF'),
+    ink: token('--page-text', '#0B1220'),
+    border: token('--page-border', '#DCE3ED')
+  };
+
+  var FONT = "'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
+
+  /* 机型分类色：--chart-cat-1..10（堆叠柱按机型取色），仍从 CSS 变量读，不在 JS 里写死 */
+  var CAT_COLORS = (function () {
+    var out = [];
+    for (var i = 1; i <= 10; i++) {
+      out.push(token('--chart-cat-' + i, '#6E7781'));
+    }
+    return out;
+  })();
+
+  /* ---------- 口径常量（与页面正文一致） ----------
+   * 统计范围：单日（页面默认落在「当天」，当天没有归档时取最新一天）。
+   *   分母卡时 = Σ clusters[].cards × 统计小时数
+   * cards 取自 GET /api/v1/clusters/capacity 返回的 total_cards（最新快照见 out/raw/<date>/_capacity.json，
+   * 13 集群合计约 1,406 卡）。容量稳定时与逐帧积分只差 0.01%，但不再依赖快照帧的完整性。
+   * 下面 clusters[] 只是归档缺失时的兜底样例；页面有归档时一律走归档口径。
+   */
+  var clusters = [
+    { name: 'gy-004', cards: 224, capacity: 5376, occupied: 4477 },
+    { name: 'cn12-001', cards: 192, capacity: 4608, occupied: 3839 },
+    { name: 'sz-lab', cards: 166, capacity: 3984, occupied: 3319 },
+    { name: 'gy-005', cards: 144, capacity: 3456, occupied: 2879 },
+    { name: 'verl-hb3', cards: 144, capacity: 3456, occupied: 2879 },
+    { name: 'aiframework-hb3', cards: 112, capacity: 2688, occupied: 2239 },
+    { name: 'hk-001', cards: 104, capacity: 2496, occupied: 2079 },
+    { name: 'gy-001', cards: 88, capacity: 2112, occupied: 1759 },
+    { name: 'gy003', cards: 72, capacity: 1728, occupied: 1439 },
+    { name: 'wlcb-001', cards: 64, capacity: 1536, occupied: 1280 },
+    { name: 'sh-002', cards: 56, capacity: 1344, occupied: 1120 },
+    { name: 'sh-001', cards: 32, capacity: 768, occupied: 640 },
+    { name: 'gy006', cards: 8, capacity: 192, occupied: 160 }
+  ];
+
+  var TOTAL_CARDS = clusters.reduce(function (s, c) { return s + c.cards; }, 0);  // 1,406
+
+  function fmt(n) {
+    return Number(n).toLocaleString('en-US');
+  }
+
+  function pct(part, whole) {
+    return (part / whole * 100).toFixed(1) + '%';
+  }
+
+  /* tooltip 里要拼 HTML（任务名来自 env.name，可能带 < > &），统一在这里转义。
+     下面明细表那段 IIFE 里也有一个同名函数，作用域互不干扰 */
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch];
+    });
+  }
+
+  /* 日期口径：以已加载的归档（window.RESOURCE_DAYS）为准，可选日＝归档键本身（ISO 全量日期），
+     不写死任何日期。日期控件的下界＝最早可选日、上界＝最新可选日，
+     默认落在「当天」（当天有归档时），否则落在最新一天。
+     带 warmup 标记的是「预热日」（提前一天补采，只为把跨天任务的存活集带进正式窗口），
+     归档保留但不进选择器——所以 11-30 这类预热日不会出现在日期控件里。 */
+  var ARCHIVE = (typeof window !== 'undefined' && window.RESOURCE_DAYS) || {};
+  var days = Object.keys(ARCHIVE).filter(function (d) {
+    return !(ARCHIVE[d] && ARCHIVE[d].warmup);
+  }).sort();
+
+  /* ---------- 真实归档（out/archive/YYYY/YYYY-MM/<date>.js，由 emit_archive_js.py 生成） ----------
+   * 采集是「每小时一次、不断补全当天」，落到页面上按「小时」画格子，所以归档里每格存两个数：
+   *   avg_cards_by_hour[h]：该小时覆盖期内的平均同时占用卡数（按整小时折算，可直接对容量求比例）
+   *   coverage_seconds[h] ：该小时实际被采到多少秒；0 表示「没采」，不是「占用为 0」
+   * 两者一起用，才能把「没采到的格子留白」和「采到了但没人用（浅灰 0 档）」区分开。
+   * ARCHIVE / archiveOf 必须先于 projectsOf 求值，否则 projects 取到的是 undefined。
+   */
+
+  function archiveOf(dayLabel) {
+    return dayLabel ? (ARCHIVE[dayLabel] || null) : null;
+  }
+
+  /* 窗口分母：容量 = Σ卡数 × 窗口内实际覆盖小时数（没采到的小时既不进分子也不进分母），
+     占用 = 窗口内各小时卡时之和。归档缺失时返回 null，由调用方决定回退口径 */
+  function archiveWindowOf(a, start, end) {
+    if (!a) { return null; }
+    var covSec = 0;
+    var occ = 0;
+    for (var h = start; h < end; h++) {
+      covSec += (a.hour_coverage_seconds[h] || 0);
+      occ += (a.totals_by_hour[h] || 0);
+    }
+    var hours = covSec / 3600;
+    return {
+      hours: hours,
+      cards: a.capacity.total_cards,
+      cap: a.capacity.total_cards * hours,
+      occupied: occ
+    };
+  }
+
+  /* ---------- 社区（项目）维度：只取采集数据里真实出现过的社区 ----------
+   * 社区名 = extend_env_comments.organization 原值；取不到时按 job_repository /
+   * repository_url / repository 首段兜底，再取不到归入「未归属」。
+   * 归档里出现几个社区就展示几个，数据里没出现的一律不展示 —— 页面不再保留硬编码社区名单。
+   * 归档 projects[] 结构：{ name, card_hours, pods, by_hour[24], repos[{name, card_hours}] }
+   */
+  var UNASSIGNED_NAME = '未归属';
+  var PROJECTS_CACHE = {};
+
+  function projectsOf(dayLabel) {
+    if (PROJECTS_CACHE[dayLabel]) { return PROJECTS_CACHE[dayLabel]; }
+    var a = archiveOf(dayLabel);
+    var list = (a && a.projects && a.projects.length) ? a.projects.map(function (p) {
+      return {
+        name: p.name,
+        hours: p.card_hours,
+        pods: p.pods,
+        byHour: (p.by_hour || []).slice(),
+        repos: p.repos || [],
+        /* 未归属专用：按 env 名称家族聚合的卡时，tooltip 用它替代仓库清单 */
+        names: p.names || []
+      };
+    }) : [];
+    PROJECTS_CACHE[dayLabel] = list;
+    return list;
+  }
+
+  /* 社区列表取所有归档日的并集：不同天出现的社区并不完全一样（各天各有增删）。
+     并集之后再按「该天该窗口卡时 > 0」过滤，
+     这样切到哪一天都只显示当天真实出现过的社区，不会带出 0 值行 */
+  var projects = (function () {
+    var seen = {}, out = [];
+    days.forEach(function (d) {
+      projectsOf(d).forEach(function (p) {
+        if (!seen[p.name]) { seen[p.name] = 1; out.push(p); }
+      });
+    });
+    return out;
+  })();
+
+  /* ---------- 机型维度：env.node_ip → openLibing 看板 machines[].npuModel ----------
+   * 归档 pools[] 结构：{ name, cards, card_hours, pods, by_hour[24], projects[{name, card_hours, pods}] }
+   * cards 是该机型在册卡数（capacity 里该机型所有节点的卡数之和），projects 是落在该机型上的社区。
+   */
+  var POOLS_CACHE = {};
+
+  function poolsOf(dayLabel) {
+    if (POOLS_CACHE[dayLabel]) { return POOLS_CACHE[dayLabel]; }
+    var a = archiveOf(dayLabel);
+    var list = (a && a.pools && a.pools.length) ? a.pools.map(function (p) {
+      return {
+        name: p.name,
+        cards: p.cards || 0,
+        hours: p.card_hours,
+        pods: p.pods || 0,
+        byHour: (p.by_hour || []).slice(),
+        /* 机型 × 小时 → 该小时吃卡最多的 10 个任务 [任务名, 卡时, 社区]（资源热力图下钻用） */
+        tasksByHour: p.tasks_by_hour || [],
+        projects: (p.projects || []).map(function (x) {
+          return { name: x.name, hours: x.card_hours, pods: x.pods || 0,
+                   byHour: (x.by_hour || []).slice(),
+                   repos: (x.repos || []).map(function (r) {
+                     return { name: r.name, hours: r.card_hours,
+                              byHour: (r.by_hour || []).slice() };
+                   }),
+                   /* 未归属没有仓库，按 env 名称家族给出任务聚集（含分时值） */
+                   names: (x.names || []).map(function (n) {
+                     return { name: n.name, hours: n.card_hours, pods: n.pods || 0,
+                              byHour: (n.by_hour || []).slice() };
+                   }) };
+        })
+      };
+    }) : [];
+    POOLS_CACHE[dayLabel] = list;
+    return list;
+  }
+
+  /* ---------- 资源池（集群）× 机型：归档 clusters[].models ----------
+   * 一条 env 记录同时带 cluster 与 node_ip，所以同一个集群能被拆成「机型」几段。
+   * 结构：{ name, cards, cov[24], models: [{ name, cards, hours, byHour[24] }] }
+   *   cards  = 池的在册卡数（clusters[].total_cards）
+   *   cov    = 每小时被采到多少秒（clusters[].coverage_seconds），用来算窗口内的容量卡时
+   *   models[].cards = 该机型在该池的在册卡数（capacity 的 nodes 按机型汇总）
+   * models 内已按卡时降序。
+   */
+  var CLUSTERS_CACHE = {};
+
+  function clustersOf(dayLabel) {
+    if (CLUSTERS_CACHE[dayLabel]) { return CLUSTERS_CACHE[dayLabel]; }
+    var a = archiveOf(dayLabel);
+    var list = (a && a.clusters && a.clusters.length) ? a.clusters.map(function (c) {
+      return {
+        name: c.name,
+        cards: c.total_cards || 0,
+        cov: (c.coverage_seconds || []).slice(),
+        models: (c.models || []).map(function (m) {
+          return {
+            name: m.name,
+            cards: m.cards || 0,
+            hours: m.card_hours,
+            orgs: (m.orgs || []).map(function (o) {
+              return { name: o.name, hours: o.card_hours,
+                       byHour: (o.by_hour || []).slice(),
+                       repos: (o.repos || []).map(function (r) {
+                         return { name: r.name, hours: r.card_hours,
+                                  byHour: (r.by_hour || []).slice() };
+                       }),
+                       /* 未归属没有仓库，按 env 名称家族给出任务聚集（含分时值） */
+                       names: (o.names || []).map(function (n) {
+                         return { name: n.name, hours: n.card_hours, pods: n.pods || 0,
+                                  byHour: (n.by_hour || []).slice() };
+                       }) };
+            }),
+            byHour: (m.by_hour || []).slice()
+          };
+        })
+      };
+    }) : [];
+    CLUSTERS_CACHE[dayLabel] = list;
+    return list;
+  }
+
+  /* 机型→颜色：按「所有已加载日期」的卡时合计排序后固定分配。
+   * 不能按当前所选那天排，否则切日期时同一个机型会换色，跨天看图会对不上。 */
+  var MODEL_COLOR_MAP = null;
+
+  function modelColorOf() {
+    if (MODEL_COLOR_MAP) { return MODEL_COLOR_MAP; }
+    var sums = {};
+    days.forEach(function (d) {
+      clustersOf(d).forEach(function (c) {
+        c.models.forEach(function (m) { sums[m.name] = (sums[m.name] || 0) + m.hours; });
+      });
+    });
+    var names = Object.keys(sums).sort(function (a, b) { return sums[b] - sums[a]; });
+    var map = {};
+    names.forEach(function (n, i) { map[n] = CAT_COLORS[i % CAT_COLORS.length]; });
+    MODEL_COLOR_MAP = map;
+    return map;
+  }
+
+  /* ---------- NPU 型号 → 芯片说明的对照表 ----------
+   * 机型口径已切到 openLibing 资源运营看板（nRDashboard）的 machines[].npuModel，
+   * 归档里的 pools[].name 就是接口原值，所以这里的 key 不再是 service_type。
+   * 接口没给 npuModel 的节点，归档会按 service_type 归到一个独立机型：
+   *   910B-20 无法区分 910B3 / 910B4 → 「910B3/910B4」
+   *   npu-32 是基础设施叫法 → 原样保留（npu-28 已按 950 PR 归并）
+   * 这几项在表里标 est:true，tooltip 上注明型号来源不是接口。
+   * product 只是「常见整机形态」，不影响任何统计。
+   */
+  var POOL_TYPES = {
+    'Ascend 910 C': {
+      chip: '910C', detail: 'Ascend 910C（A3 双 die 合封）',
+      product: 'Atlas 800T A3 / 900 A3 SuperPoD / A200T A3 Box8'
+    },
+    /* 910C 按服务器形态拆开：推理走 Atlas 800I A3，训练走 Atlas 800T A3 */
+    '910C-800I': {
+      chip: '910C-800I', detail: 'Ascend 910C · 推理形态（Atlas 800I A3 推理服务器）',
+      product: 'Atlas 800I A3 推理服务器'
+    },
+    '910C-800T': {
+      chip: '910C-800T', detail: 'Ascend 910C · 训练形态（Atlas 800T A3 训练服务器）',
+      product: 'Atlas 800T A3 训练服务器'
+    },
+    'Ascend 910B1': {
+      chip: '910B1', detail: 'Ascend 910B1（A2）',
+      product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16'
+    },
+    'Ascend 910B2': {
+      chip: '910B2', detail: 'Ascend 910B2（A2）',
+      product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16'
+    },
+    'Ascend 910B3': {
+      chip: '910B3', detail: 'Ascend 910B3（A2）',
+      product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16'
+    },
+    'Ascend 910B4': {
+      chip: '910B4', detail: 'Ascend 910B4（A2）',
+      product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16'
+    },
+    '300I duo': {
+      chip: '300I duo', detail: 'Atlas 300I Duo（310P 推理卡）',
+      product: 'Atlas 300I Pro / 300I Duo 推理卡'
+    },
+    'Ascend 950 PR': {
+      chip: '950PR', detail: 'Ascend 950 PR',
+      product: 'Atlas 350 PCIe 卡 / 950 SuperPoD（待核）'
+    },
+    'Ascend 950 DT': {
+      chip: '950DT', detail: 'Ascend 950 DT',
+      product: 'Atlas 350 PCIe 卡 / 950 SuperPoD（待核）'
+    },
+    /* 以下两个机型：接口没给 npuModel，按 service_type 归档，芯片尚未核实 */
+    '910B3/910B4': {
+      chip: '910B3/910B4', detail: '910B3 或 910B4（20 核档两者区分不出来）',
+      product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16', est: true
+    },
+    'npu-32': {
+      chip: 'npu-32', detail: 'npu-32（基础设施叫法，芯片未核实）',
+      product: '', est: true
+    }
+  };
+
+  function poolType(raw) {
+    var s = String(raw || '');
+    if (POOL_TYPES[s]) { return POOL_TYPES[s]; }
+    /* 没收录的型号：原样当标签，不假装认识它 */
+    return { chip: s, detail: '未收录，需现场核实', product: '', est: false };
+  }
+
+  /* 坐标轴上的短名：直接用型号，如 910C / 910B3 / 300I duo / 910B3/910B4 / npu-32 */
+  function poolShort(raw) {
+    return poolType(raw).chip;
+  }
+
+  /* ---------- 通用工具 ---------- */
+  var instances = [];
+  var mounted = [];   // 需要随顶部筛选重绘的图表：{ id, chart, build }
+
+  /* 某天 24 小时里取一段窗口求和：四张汇总图共用同一套窗口口径 */
+  function sumWindow(hoursOfDay, start, end) {
+    var s = 0;
+    for (var h = start; h < end; h++) { s += hoursOfDay[h]; }
+    return s;
+  }
+
+  function emptyState(el, message) {
+    var chart = echarts.init(el, null, { renderer: 'svg' });
+    chart.setOption({
+      title: {
+        text: message,
+        left: 'center',
+        top: 'middle',
+        textStyle: { color: C.label, fontSize: 13, fontWeight: 'normal', fontFamily: FONT }
+      }
+    });
+    instances.push(chart);
+  }
+
+  /* 只建实例并登记，首帧交给渲染段的 applyAll(st) 统一驱动，
+     这样四张汇总图与热力图共用同一份「日期＋时段」筛选状态 */
+  function mount(id, hasData, build) {
+    var el = document.getElementById(id);
+    if (!el) {
+      return null;
+    }
+    if (!hasData) {
+      emptyState(el, '当前周期内没有可展示的数据');
+      return null;
+    }
+    if (!el.clientHeight) {
+      el.style.height = '360px';
+    }
+    var chart = echarts.init(el, null, { renderer: 'svg' });
+    instances.push(chart);
+    mounted.push({ id: id, chart: chart, build: build });
+    return chart;
+  }
+
+  var baseTooltip = {
+    appendToBody: true,
+    backgroundColor: C.tooltipBg,
+    borderColor: C.border,
+    borderWidth: 1,
+    padding: [10, 12],
+    extraCssText: 'box-shadow:0 8px 24px rgba(11,18,32,.12);border-radius:8px;',
+    textStyle: { color: C.ink, fontSize: 12, fontFamily: FONT }
+  };
+
+  /* ---------- 1. 各项目卡时排名 ---------- */
+  mount('chart-projects', projects.length > 0, function (st) {
+    /* 窗口口径：所选日、所选时段内的卡时；分母＝该窗口的容量卡时
+       （Σ集群卡数 × 窗口内实际覆盖小时数，没采到的小时不进分母） */
+    var win = archiveWindowOf(st.archive, st.start, st.end);
+    var cap = win && win.cap > 0 ? win.cap : SLOT_CAP * st.span;
+    var rows = projects.map(function (p) {
+      var hours = sumWindow(slotData.byProject[p.name][st.day], st.start, st.end);
+      /* 仓库明细只有「按天」卡时，用该项目的窗口/全天比例把它折到当前窗口，
+         保证 Σ 各仓库卡时 == 项目卡时（tooltip 里三项数据互相自洽） */
+      var scale = p.hours > 0 ? hours / p.hours : 0;
+      return {
+        name: p.name,
+        hours: hours,
+        /* Pod 数按卡时同比缩放，保持「卡时 / Pod」的量级不变 */
+        pods: p.hours > 0 ? Math.max(1, Math.round(p.pods * hours / p.hours)) : 0,
+        repos: (p.repos || []).map(function (r) {
+          return { name: r.name, hours: r.card_hours * scale };
+        }).sort(function (a, b) { return b.hours - a.hours; }),
+        /* 未归属没有仓库可列，改按 env 名称家族展示（lease-env-<hash>… 这类） */
+        names: (p.names || []).map(function (r) {
+          return { name: r.name, hours: r.card_hours * scale, pods: r.pods };
+        }).sort(function (a, b) { return b.hours - a.hours; })
+      };
+    }).sort(function (a, b) { return a.hours - b.hours; });
+
+    return {
+      animation: false,
+      textStyle: { fontFamily: FONT, color: C.ink },
+      grid: { left: 8, right: 86, top: 8, bottom: 28, containLabel: true },
+      tooltip: {
+        trigger: 'item',
+        appendToBody: baseTooltip.appendToBody,
+        backgroundColor: baseTooltip.backgroundColor,
+        borderColor: baseTooltip.borderColor,
+        borderWidth: baseTooltip.borderWidth,
+        padding: baseTooltip.padding,
+        extraCssText: baseTooltip.extraCssText,
+        textStyle: baseTooltip.textStyle,
+        /* tooltip：首行加粗显示组织（社区）卡时与占总资源比例，
+           下面每行一个仓库（显示「组织/仓库」全名，避免同名仓看着像重复），
+           同样给卡时与占总资源比例 —— 三列右对齐，便于逐行比较。
+           单元格显式去掉 border-bottom：页面全局 th,td 有下边框，
+           而 tooltip 是挂到 body 上的表格，会被误染上横线 */
+        formatter: function (p) {
+          var d = rows[p.dataIndex];
+          var line = function (name, hours, bold) {
+            var rowStyle = bold
+              ? 'font-weight:700;color:' + C.ink + ';'
+              : 'font-weight:400;color:' + C.ink + ';';
+            return '<tr style="' + rowStyle + '">' +
+              '<td style="padding:0 14px 2px 0;white-space:nowrap;border-bottom:none">' + name + '</td>' +
+              '<td style="padding:0 14px 2px 0;text-align:right;white-space:nowrap;border-bottom:none">卡时 ' + fmt(hours) + '</td>' +
+              '<td style="padding:0 0 2px 0;text-align:right;white-space:nowrap;border-bottom:none">占总资源 ' + pct(hours, cap) + '</td>' +
+              '</tr>';
+          };
+          var html = line(d.name, d.hours, true);
+          /* 未归属没有仓库，改列 env 名称家族（lease-env-{id}-…-main-{n} 这类），
+             名字过长就截断，避免 tooltip 被撑宽 */
+          var isUnassigned = d.name === UNASSIGNED_NAME;
+          var shorten = function (s) {
+            return s.length > 30 ? s.slice(0, 30) + '…' : s;
+          };
+          var list = isUnassigned ? (d.names || []) : (d.repos || []);
+          list.slice(0, 8).forEach(function (r) {
+            var label = isUnassigned
+              ? (shorten(r.name) + (r.pods ? '（' + r.pods + ' 个）' : ''))
+              : r.name;
+            html += line(label, r.hours, false);
+          });
+          if (list.length > 8) {
+            var restHours = list.slice(8).reduce(function (s, r) { return s + r.hours; }, 0);
+            var restPods = list.slice(8).reduce(function (s, r) { return s + (r.pods || 0); }, 0);
+            var restLabel = '其余 ' + (list.length - 8) + (isUnassigned ? ' 类任务' : ' 个仓库');
+            if (isUnassigned && restPods) restLabel += '（' + restPods + ' 个）';
+            html += line(restLabel, restHours, false);
+          }
+          return '<table style="border-collapse:collapse;font-size:12px;line-height:18px;' +
+            'font-family:' + FONT + ';">' + html + '</table>';
+        }
+      },
+      xAxis: {
+        type: 'value',
+        max: function (v) { return v.max * 1.16; },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { show: false },
+        splitLine: { lineStyle: { color: C.grid, width: 1 } }
+      },
+      yAxis: {
+        type: 'category',
+        data: rows.map(function (d) { return d.name; }),
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: C.label, fontSize: 12, margin: 12 }
+      },
+      series: [{
+        type: 'bar',
+        barWidth: 15,
+        itemStyle: { color: C.series1, borderRadius: [0, 4, 4, 0] },
+        data: rows.map(function (d) {
+          return { value: d.hours, itemStyle: { color: C.series1 } };
+        }),
+        label: {
+          show: true,
+          position: 'right',
+          distance: 8,
+          color: C.label,
+          fontSize: 11,
+          formatter: function (p) { return pct(p.value, cap); }
+        },
+        emphasis: { itemStyle: { color: C.accent2 } }
+      }]
+    };
+  });
+
+  /* ---------- 1d. 资源类型 × 小时 占用表 ----------
+   * 行＝资源类型（机型），列＝所选时段内的每个小时；右上角按资源池筛选，默认全部。
+   * 单元格＝占用率 +（占用卡时 / 总卡时），总卡时＝该机型在册卡数 × 该小时覆盖小时数。
+   * 点单元格弹窗：该机型该小时已分配 / 未分配，以及各社区分别占了多少卡时。
+   */
+  var mhPool = '';
+  var MH_VIEW = null;
+  var MH_TOP_ORGS = 10;
+  var mhModalCtx = null;
+  var mhOrgOpen = {};
+  /* 占用率热力色阶：[阈值, R, G, B]；50–60% 浅黄预警，之后逐步转橙、深红 */
+  var MH_HEAT_STOPS = [
+    [0.50, 255, 243, 191],
+    [0.60, 255, 227, 133],
+    [0.70, 255, 179, 64],
+    [0.85, 203, 72, 26],
+    [1.00, 128, 0, 16]
+  ];
+
+  function mhNum(v) {
+    return fmt(Math.round(v * 10) / 10);
+  }
+
+  function mhHm(h) {
+    return (h < 10 ? '0' : '') + h + ':00';
+  }
+
+  function mhDataOf(day) {
+    var a = archiveOf(day);
+    var cov = (a && a.hour_coverage_seconds) || [];
+    if (!mhPool) {
+      return {
+        cov: cov,
+        rows: poolsOf(day).map(function (p) {
+          return {
+            name: p.name,
+            cards: p.cards,
+            byHour: p.byHour,
+            orgs: (p.projects || []).map(function (x) {
+              return { name: x.name, byHour: x.byHour, repos: x.repos || [], names: x.names || [] };
+            })
+          };
+        })
+      };
+    }
+    var c = null;
+    clustersOf(day).forEach(function (x) { if (x.name === mhPool) { c = x; } });
+    if (!c) { return { cov: cov, rows: [] }; }
+    return {
+      cov: (c.cov && c.cov.length) ? c.cov : cov,
+      rows: c.models.map(function (m) {
+        return { name: m.name, cards: m.cards, byHour: m.byHour, orgs: m.orgs };
+      })
+    };
+  }
+
+  function mhCapOf(row, cov, h) {
+    return row.cards * ((cov[h] || 0) / 3600);
+  }
+
+  function renderModelHourTable(st) {
+    var wrap = document.getElementById('model-hour-wrap');
+    if (!wrap) { return; }
+    var day = days[st.day];
+    if (!archiveOf(day)) {
+      wrap.innerHTML = '<div class="mh-empty">当前周期内没有可展示的数据</div>';
+      MH_VIEW = null;
+      return;
+    }
+    var d = mhDataOf(day);
+    var rows = d.rows.slice().sort(function (x, y) {
+      return poolShort(x.name).localeCompare(poolShort(y.name));
+    });
+    if (!rows.length) {
+      wrap.innerHTML = '<div class="mh-empty">该资源池在当前日期没有可展示的机型</div>';
+      MH_VIEW = null;
+      return;
+    }
+    var hours = [];
+    for (var h = st.start; h < st.end; h++) { hours.push(h); }
+
+    var html = '<table class="mh-table"><thead><tr>' +
+      '<th class="mh-sticky mh-rowh">资源类型</th>';
+    hours.forEach(function (hh) {
+      html += '<th class="mh-h">' + mhHm(hh) + '</th>';
+    });
+    html += '</tr></thead><tbody>';
+    rows.forEach(function (r, ri) {
+      html += '<tr><th class="mh-sticky mh-rowh" title="' + esc(r.name) + '">' +
+        esc(poolShort(r.name)) + '</th>';
+      hours.forEach(function (hh) {
+        var cap = mhCapOf(r, d.cov, hh);
+        var used = r.byHour[hh] || 0;
+        if (cap > 0 && used > cap) { used = cap; }
+        if (!(cap > 0)) {
+          html += '<td class="mh-cell mh-cell--na">—</td>';
+          return;
+        }
+        var ratio = used / cap;
+        /* <50%：蓝色热力；≥50%：浅黄（预警）→ 橙 → 深红，越高越红 */
+        var bg;
+        if (ratio < 0.5) {
+          bg = 'rgba(9,105,218,' + (0.05 + ratio * 0.42).toFixed(3) + ')';
+        } else {
+          /* 50–60% 预警区保持浅黄，60% 之后才逐步加深 */
+          var stops = MH_HEAT_STOPS;
+          var si = 1;
+          while (si < stops.length - 1 && ratio > stops[si][0]) { si++; }
+          var s0 = stops[si - 1], s1 = stops[si];
+          var span = s1[0] - s0[0];
+          var t = span > 0 ? Math.min(1, (ratio - s0[0]) / span) : 0;
+          bg = 'rgb(' + Math.round(s0[1] + (s1[1] - s0[1]) * t) + ',' +
+            Math.round(s0[2] + (s1[2] - s0[2]) * t) + ',' +
+            Math.round(s0[3] + (s1[3] - s0[3]) * t) + ')';
+        }
+        html += '<td class="mh-cell' + (ratio >= 0.85 ? ' mh-cell--hot' : '') +
+          '" data-r="' + ri + '" data-h="' + hh + '" style="background:' + bg + '">' +
+          '<b>' + (ratio * 100).toFixed(1) + '%</b>' +
+          '<span class="mh-n">(' + mhNum(used) + '/' + mhNum(cap) + ')</span></td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+    wrap.innerHTML = html;
+    MH_VIEW = { day: day, rows: rows, cov: d.cov };
+  }
+
+  /* 弹窗打开期间锁住页面滚动：滚轮只作用于弹窗数据区，页面本身不滚 */
+  var mhBodyLock = null;
+  function lockPageScroll() {
+    if (mhBodyLock) { return; }
+    var sbw = window.innerWidth - document.documentElement.clientWidth;
+    mhBodyLock = { overflow: document.body.style.overflow, pad: document.body.style.paddingRight };
+    document.body.style.overflow = 'hidden';
+    if (sbw > 0) { document.body.style.paddingRight = sbw + 'px'; }
+  }
+  function unlockPageScroll() {
+    if (!mhBodyLock) { return; }
+    document.body.style.overflow = mhBodyLock.overflow || '';
+    document.body.style.paddingRight = mhBodyLock.pad || '';
+    mhBodyLock = null;
+  }
+
+  function closeMhModal() {
+    var m = document.getElementById('mh-modal');
+    if (m) { m.hidden = true; }
+    mhModalCtx = null;
+    unlockPageScroll();
+  }
+
+  function openMhModal(ri, h) {
+    var view = MH_VIEW;
+    var modal = document.getElementById('mh-modal');
+    var body = document.getElementById('mh-modal-body');
+    if (!view || !modal || !body) { return; }
+    var r = view.rows[ri];
+    if (!r) { return; }
+    var cap = mhCapOf(r, view.cov, h);
+    if (!(cap > 0)) { return; }
+    var used = r.byHour[h] || 0;
+    if (used > cap) { used = cap; }
+    var free = Math.max(0, cap - used);
+
+    if (!mhModalCtx || mhModalCtx.ri !== ri || mhModalCtx.h !== h) { mhOrgOpen = {}; }
+    mhModalCtx = { ri: ri, h: h };
+
+    var orgs = (r.orgs || []).map(function (o) {
+      return { name: o.name, hours: o.byHour[h] || 0, repos: o.repos || [], names: o.names || [] };
+    }).filter(function (o) {
+      return o.hours > 0.0005;
+    }).sort(function (x, y) { return y.hours - x.hours; });
+    var listed = orgs.slice(0, MH_TOP_ORGS);
+    var rest = orgs.slice(MH_TOP_ORGS);
+    var restH = rest.reduce(function (s, o) { return s + o.hours; }, 0);
+    var sum = orgs.reduce(function (s, o) { return s + o.hours; }, 0);
+    var gap = used - sum;
+    /* 归档按 3 位小数舍入，社区合计与已分配可能差几百分之一卡时，补一行「其他」对齐 */
+    if (gap > 0.01) {
+      listed = listed.concat([{ name: '其他', hours: gap }]);
+    }
+
+    var share = function (v) { return (v / cap * 100).toFixed(1) + '%'; };
+    /* 占比条：宽度＝占机型容量比例，与峰值表的时长条同一视觉 */
+    var bar = function (v) {
+      var p = cap > 0 ? Math.max(0, Math.min(1, v / cap)) : 0;
+      return '<div class="peak-bar"><i style="width:' + (p * 100).toFixed(1) + '%"></i></div>';
+    };
+    /* 仓库卡时取该小时真实值，占比分母同为机型容量 */
+    var reposAt = function (o) {
+      return (o.repos || []).map(function (rp) {
+        return { name: rp.name, hours: (rp.byHour && rp.byHour[h]) || 0 };
+      }).filter(function (x) { return x.hours > 0.0005; })
+        .sort(function (x, y) { return y.hours - x.hours; });
+    };
+    var repoChips = function (o) {
+      var rs = reposAt(o);
+      if (!rs.length) {
+        return '<div class="peak-chips"><span class="peak-chip"><span>该小时没有仓库占用记录</span></span></div>';
+      }
+      var out = rs.slice(0, 12).map(function (x) {
+        return '<span class="peak-chip mh-repo-chip"><b>' + esc(x.name) + '</b>' +
+          '<span>' + mhNum(x.hours) + ' 卡时 · ' + share(x.hours) + '</span></span>';
+      }).join('');
+      var tail = rs.slice(12);
+      if (tail.length) {
+        var th = tail.reduce(function (s, x) { return s + x.hours; }, 0);
+        out += '<span class="peak-chip"><span>其余 ' + tail.length + ' 个仓库 ' +
+          mhNum(th) + ' 卡时 · ' + share(th) + '</span></span>';
+      }
+      return '<div class="peak-chips">' + out + '</div>';
+    };
+    /* 未归属：没有仓库，但按 env 名称家族聚成了任务，取该小时真实卡时 */
+    var namesAt = function (o) {
+      return (o.names || []).map(function (x) {
+        return { name: x.name, hours: (x.byHour && x.byHour[h]) || 0, pods: x.pods || 0 };
+      }).filter(function (x) { return x.hours > 0.0005; })
+        .sort(function (x, y) { return y.hours - x.hours; });
+    };
+    var shortenName = function (s) { return s.length > 30 ? s.slice(0, 30) + '…' : s; };
+    /* 与「项目卡时与占比」里未归属 hover 同口径：任务家族 + Pod 数 + 卡时/占比，只列最多的 10 种 */
+    var taskChips = function (o) {
+      var list = namesAt(o).slice(0, 10);
+      return '<div class="peak-chips">' + list.map(function (x) {
+        /* 名称超长会截断，title 挂全名，hover 可见 */
+        return '<span class="peak-chip mh-repo-chip" title="' + esc(x.name) + '"><b>' +
+          esc(shortenName(x.name)) +
+          (x.pods ? '（' + x.pods + ' 个）' : '') + '</b>' +
+          '<span>' + mhNum(x.hours) + ' 卡时 · ' + share(x.hours) + '</span></span>';
+      }).join('') + '</div>';
+    };
+    /* 社区行：数字列带占比条，行尾箭头展开明细（仓库 / 未归属的任务聚集） */
+    var orgRow = function (o) {
+      var isUn = o.name === UNASSIGNED_NAME;
+      var hasRepo = o.repos && o.repos.length > 0;
+      var hasTask = isUn && namesAt(o).length > 0;
+      var hasDetail = hasRepo || hasTask;
+      var open = hasDetail && !!mhOrgOpen[o.name];
+      var head = '<tr class="peak-row' + (open ? ' is-open' : '') + '"' +
+        (hasDetail ? ' data-org="' + esc(o.name) + '"' : '') + '>' +
+        '<td class="peak-mdl">' + esc(o.name) + '</td>' +
+        '<td class="num"><span class="peak-val">' + mhNum(o.hours) + ' 卡时</span></td>' +
+        '<td class="num"><span class="peak-val">' + share(o.hours) + '</span>' + bar(o.hours) + '</td>' +
+        '<td class="mh-tbl__chev"><span class="mh-chev">' + (hasDetail ? '▸' : '') + '</span></td></tr>';
+      if (!hasDetail) { return head; }
+      var heading = hasTask ? '任务聚集明细 · 该小时卡时（Top 10）' : '仓库占用明细 · 该小时卡时';
+      return head +
+        '<tr class="peak-detail"><td colspan="4"><div class="peak-detail__inner">' +
+        '<div><div class="peak-detail__h">' + heading + '</div>' +
+        (hasTask ? taskChips(o) : repoChips(o)) + '</div>' +
+        '</div></td></tr>';
+    };
+    body.innerHTML =
+      '<div class="mh-m-head">' +
+        '<div class="mh-m-title">' + esc(poolShort(r.name)) + ' · ' + mhHm(h) + '–' + mhHm(h + 1) +
+          '<span>' + esc(mhPool || '全部资源池') + '</span></div>' +
+        '<div class="mh-m-sub">' + esc(view.day) +
+          ' · 容量 <b>' + mhNum(cap) + ' 卡时</b>' +
+          ' · 已分配 <b>' + mhNum(used) + ' 卡时</b>（' + share(used) + '）' +
+          ' · 未分配 <b>' + mhNum(free) + ' 卡时</b>（' + share(free) + '）</div>' +
+      '</div>' +
+      '<div class="mh-m-scroll">' +
+      '<table class="mh-tbl"><thead><tr>' +
+        '<th>社区<span class="s">按该小时占用降序</span></th>' +
+        '<th class="num">占用卡时<span class="s">该小时</span></th>' +
+        '<th class="num">占比<span class="s">占机型容量</span></th>' +
+        '<th class="mh-tbl__chev"></th>' +
+      '</tr></thead><tbody>' +
+        listed.map(orgRow).join('') +
+        (rest.length
+          ? '<tr class="mh-m-rest"><td>其余 ' + rest.length + ' 个社区</td>' +
+            '<td class="num">' + mhNum(restH) + ' 卡时</td>' +
+            '<td class="num">' + share(restH) + '</td><td></td></tr>'
+          : '') +
+      '</tbody></table></div>';
+    modal.hidden = false;
+    lockPageScroll();
+  }
+
+  (function wireMhTable() {
+    var wrap = document.getElementById('model-hour-wrap');
+    if (!wrap || !wrap.addEventListener) { return; }
+    wrap.addEventListener('click', function (ev) {
+      var node = ev.target;
+      while (node && node !== wrap && !(node.getAttribute && node.getAttribute('data-h'))) {
+        node = node.parentNode;
+      }
+      if (!node || node === wrap) { return; }
+      openMhModal(parseInt(node.getAttribute('data-r'), 10), parseInt(node.getAttribute('data-h'), 10));
+    });
+  })();
+
+  (function wireMhModal() {
+    var modal = document.getElementById('mh-modal');
+    if (!modal || !modal.addEventListener) { return; }
+    modal.addEventListener('click', function (ev) {
+      var t = ev.target;
+      if (t && t.getAttribute && t.getAttribute('data-close')) { closeMhModal(); return; }
+      /* 社区行展开 / 收起仓库明细（同弹窗内保持展开状态，切换弹窗自动清空） */
+      var node = t;
+      while (node && node !== modal && !(node.getAttribute && node.getAttribute('data-org'))) {
+        node = node.parentNode;
+      }
+      if (!node || node === modal) { return; }
+      var org = node.getAttribute('data-org');
+      if (!org || !mhModalCtx) { return; }
+      mhOrgOpen[org] = !mhOrgOpen[org];
+      /* 明细行始终渲染，仅切换 is-open 控制展开，避免整块重绘 */
+      node.classList.toggle('is-open', !!mhOrgOpen[org]);
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { closeMhModal(); }
+    });
+  })();
+
+  /* ---------- 2. 已分配构成 ---------- */
+  mount('chart-share', projects.length > 0, function (st) {
+    /* 只看「已分配」：把挂不上社区的「未归属」剔掉，和下方口径文案一致 */
+    var ranked = projects.filter(function (p) { return p.name !== UNASSIGNED_NAME; }).map(function (p) {
+      return { name: p.name, value: sumWindow(slotData.byProject[p.name][st.day], st.start, st.end) };
+    }).sort(function (a, b) { return b.value - a.value; });
+    var attributed = ranked.reduce(function (sum, d) { return sum + d.value; }, 0);
+    var top = ranked.slice(0, 4);
+    var rest = ranked.slice(4);
+    var restHours = rest.reduce(function (sum, d) { return sum + d.value; }, 0);
+    var slices = top.map(function (d, i) {
+      return { name: d.name, value: d.value, itemStyle: { color: [C.series1, C.series2, C.series3, C.series4][i] } };
+    });
+    slices.push({ name: '其余 ' + rest.length + ' 个项目', value: restHours, itemStyle: { color: C.other } });
+
+    return {
+      animation: false,
+      textStyle: { fontFamily: FONT, color: C.ink },
+      title: {
+        text: fmt(attributed),
+        subtext: '窗口已分配卡时',
+        left: '32%',
+        top: '43%',
+        textAlign: 'center',
+        textStyle: { color: C.ink, fontSize: 22, fontWeight: 600, fontFamily: FONT },
+        subtextStyle: { color: C.label, fontSize: 11, fontFamily: FONT }
+      },
+      tooltip: {
+        trigger: 'item',
+        appendToBody: baseTooltip.appendToBody,
+        backgroundColor: baseTooltip.backgroundColor,
+        borderColor: baseTooltip.borderColor,
+        borderWidth: baseTooltip.borderWidth,
+        padding: baseTooltip.padding,
+        extraCssText: baseTooltip.extraCssText,
+        textStyle: baseTooltip.textStyle,
+        formatter: function (p) {
+          return '<strong>' + p.name + '</strong><br/>' +
+            '卡时 ' + fmt(p.value) + '<br/>' +
+            '占已分配 ' + p.percent + '%';
+        }
+      },
+      legend: {
+        orient: 'vertical',
+        right: 4,
+        top: 'middle',
+        icon: 'circle',
+        itemWidth: 8,
+        itemHeight: 8,
+        itemGap: 12,
+        textStyle: { color: C.label, fontSize: 11, fontFamily: FONT },
+        formatter: function (name) {
+          var hit = slices.filter(function (s) { return s.name === name; })[0];
+          return name + '  ' + pct(hit ? hit.value : 0, attributed || 1);
+        }
+      },
+      series: [{
+        type: 'pie',
+        radius: ['46%', '66%'],
+        center: ['32%', '50%'],
+        avoidLabelOverlap: true,
+        padAngle: 1,
+        itemStyle: { borderColor: token('--page-bg', '#FFFFFF'), borderWidth: 2, borderRadius: 3 },
+        label: { show: false },
+        labelLine: { show: false },
+        data: slices
+      }]
+    };
+  });
+
+  /* ---------- 2.1 掉卡情况 ----------
+   * 粒度＝接口实际返回的快照时刻（5 分钟一帧），不做小时聚合：
+   *   折线  capacity_5min.total（同集群按最近一帧前向填充，缺帧不会假掉卡）
+   *   柱    capacity_by_hour.changes 按事件精确时间（HH:MM）对齐到对应快照点
+   * changes 每条 {t:"HH:MM", h, cluster, prev, cur, delta, nodes[{ip,prev,cur,delta}], node_more}
+   * 掉卡红、加卡绿。注意：只看容量快照，不读 env.status —— rejected 的占位记录不该算成掉卡。
+   */
+  function capSeriesOf(dayLabel) {
+    var a = archiveOf(dayLabel);
+    var cb = a && a.capacity_by_hour;
+    return (cb && cb.total && cb.total.length) ? cb : null;
+  }
+
+  var HAS_CAP_SERIES = days.some(function (d) { return !!capSeriesOf(d); });
+
+  function capChangesIn(cb, start, end) {
+    return (cb && cb.changes ? cb.changes : []).filter(function (e) {
+      return e.h >= start && e.h < end;
+    });
+  }
+
+  mount('chart-card-delta', HAS_CAP_SERIES, function (st) {
+    var cb = capSeriesOf(days[st.day]);
+    var NEG = token('--chart-negative', '#FF4D4F');
+    var POS = token('--chart-positive', '#52C41A');
+    var s5 = cap5minOf(days[st.day]);
+    var times = [], line = [], bars = [], byTime = {}, maxAbs = 0;
+
+    if (!cb || !s5 || !s5.times) {
+      return { animation: false, textStyle: { fontFamily: FONT, color: C.ink } };
+    }
+
+    /* 粒度＝接口实际返回的快照时刻（5 分钟一帧），不再按小时聚合 */
+    for (var i = 0; i < s5.times.length; i++) {
+      var hh = parseInt(s5.times[i].slice(0, 2), 10);
+      if (hh < st.start || hh >= st.end) { continue; }
+      times.push(s5.times[i]);
+      line.push(s5.total[i] == null ? null : s5.total[i]);
+      bars.push(null);
+    }
+    var idxOf = {};
+    times.forEach(function (t, j) { idxOf[t] = j; });
+
+    capChangesIn(cb, st.start, st.end).forEach(function (e) {
+      var k = idxOf[e.t];
+      if (k == null) { return; }
+      bars[k] = (bars[k] || 0) + e.delta;
+      (byTime[e.t] = byTime[e.t] || []).push(e);
+      maxAbs = Math.max(maxAbs, Math.abs(bars[k]));
+    });
+
+    var barData = bars.map(function (v) {
+      if (v === null || v === 0) { return null; }
+      return { value: v, itemStyle: { color: v < 0 ? NEG : POS } };
+    });
+
+    /* 左轴不锁 0：卡数在 1400 上下，锁 0 会把 144→143 这种变化压成一条直线 */
+    var vals = line.filter(function (v) { return v != null; });
+    var lo = vals.length ? Math.min.apply(null, vals) : TOTAL_CARDS;
+    var hi = vals.length ? Math.max.apply(null, vals) : TOTAL_CARDS;
+    var padV = Math.max(2, Math.round((hi - lo) * 0.4));
+    var mag = Math.max(1, maxAbs) * 2;
+
+    return {
+      animation: false,
+      textStyle: { fontFamily: FONT, color: C.ink },
+      grid: { left: 62, right: 58, top: 34, bottom: 26 },
+      legend: {
+        top: 0,
+        left: 'center',
+        itemWidth: 10,
+        itemHeight: 8,
+        itemGap: 14,
+        textStyle: { color: C.label, fontSize: 11, fontFamily: FONT },
+        data: ['在册卡数', '卡片增减']
+      },
+      tooltip: {
+        trigger: 'axis',
+        appendToBody: baseTooltip.appendToBody,
+        backgroundColor: baseTooltip.backgroundColor,
+        borderColor: baseTooltip.borderColor,
+        borderWidth: baseTooltip.borderWidth,
+        padding: baseTooltip.padding,
+        extraCssText: baseTooltip.extraCssText,
+        textStyle: baseTooltip.textStyle,
+        axisPointer: { type: 'line', lineStyle: { color: C.grid, width: 1 } },
+        formatter: function (ps) {
+          var i = ps[0].dataIndex;
+          var t = times[i];
+          var html = '<strong>' + t + '</strong><br/>' +
+            '在册卡数 ' + (line[i] == null ? '未采到' : fmt(line[i]) + ' 卡');
+          var evs = byTime[t] || [];
+          if (!evs.length) {
+            html += '<br/><span style="color:' + C.label + '">该时刻无卡片增减</span>';
+            return html;
+          }
+          evs.forEach(function (e) {
+            var col = e.delta < 0 ? NEG : POS;
+            html += '<div style="margin-top:6px">' +
+              '<span style="color:' + col + ';font-weight:600">' +
+              (e.delta > 0 ? '+' : '') + e.delta + ' 卡</span> ' +
+              '<strong>' + esc(e.cluster) + '</strong> ' + e.prev + ' → ' + e.cur;
+            e.nodes.forEach(function (n) {
+              html += '<br/><span style="color:' + C.label + '">' + esc(n.ip) + ' ' +
+                n.prev + ' → ' + n.cur + ' (' + (n.delta > 0 ? '+' : '') + n.delta + ')</span>';
+            });
+            if (e.node_more) {
+              html += '<br/><span style="color:' + C.label + '">另有 ' + e.node_more + ' 台节点</span>';
+            }
+            html += '</div>';
+          });
+          return html;
+        }
+      },
+      xAxis: {
+        type: 'category',
+        data: times,
+        axisLine: { lineStyle: { color: C.grid } },
+        axisTick: { show: false },
+        /* 数据仍是 5 分钟快照点，刻度只每 2 小时标一个（整点、偶数小时） */
+        axisLabel: {
+          color: C.label,
+          fontSize: 10,
+          margin: 8,
+          interval: function (idx, value) {
+            var hh = parseInt(value.slice(0, 2), 10);
+            return value.slice(3) === '00' && hh % 2 === 0;
+          }
+        }
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '在册卡数',
+          nameTextStyle: { color: C.label, fontSize: 10, align: 'left' },
+          min: Math.floor(lo - padV),
+          max: Math.ceil(hi + padV),
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: C.label, fontSize: 10 },
+          splitLine: { lineStyle: { color: C.grid, width: 1, type: 'dashed' } }
+        },
+        {
+          type: 'value',
+          name: '增减',
+          nameTextStyle: { color: C.label, fontSize: 10, align: 'right' },
+          min: -mag,
+          max: mag,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            color: C.label,
+            fontSize: 10,
+            formatter: function (v) { return v > 0 ? '+' + v : String(v); }
+          },
+          splitLine: { show: false }
+        }
+      ],
+      series: [
+        {
+          name: '在册卡数',
+          type: 'line',
+          yAxisIndex: 0,
+          step: 'end',
+          symbol: 'circle',
+          symbolSize: 5,
+          showSymbol: false,
+          connectNulls: false,
+          lineStyle: { color: C.series1, width: 2 },
+          itemStyle: { color: C.series1 },
+          areaStyle: { color: C.series1, opacity: 0.06 },
+          data: line
+        },
+        {
+          name: '卡片增减',
+          type: 'bar',
+          yAxisIndex: 1,
+          barMaxWidth: 26,
+          data: barData,
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            label: { show: false },
+            lineStyle: { color: C.grid, width: 1 },
+            data: [{ yAxis: 0 }]
+          }
+        }
+      ]
+    };
+  });
+
+  /* ---------- 2.2 各类 NPU 机型实时使用率（每 5 分钟） ----------
+   * 数据源＝归档 capacity_5min（emit_archive_js.py 把各集群 _capacity.json 的 5 分钟
+   * 快照按「时刻 × 机型」求和）：每个机型一条使用率折线，
+   *   使用率 = 该机型当时占用卡数(used) / 在册卡数(cards)。
+   * hover 只展示鼠标最近的那条线（zr mousemove → 找最近 series → 自绘 tooltip），
+   * 除使用率外，再按当天的「机型×社区」卡时占比，把该机型此刻的占卡数拆到各社区：
+   * 列出每个社区「占总卡的比例」与占卡数——占比分母是该机型的在册总卡数(cards)，
+   * 不是已使用卡数(used)，所以各行占比之和＝该机型的使用率。归档只有整天的
+   * 「机型×社区」卡时，没有逐 5 分钟的社区拆分，所以按当天占比分摊当下的瞬时占卡数。
+   * 机型口径与下方「资源类型 × 小时占用」表一致（node_ip → npuModel）。 */
+  var capUtil = function (u, c) { return c > 0 ? Math.round(u / c * 1000) / 10 : null; };
+
+  /* 机型 → 当天的社区卡时占比列表（降序）。找不到该机型的社区明细时返回 null。 */
+  function modelOrgMix(dayLabel, modelName) {
+    if (!dayLabel) { return null; }
+    var pool = null;
+    poolsOf(dayLabel).forEach(function (p) { if (p.name === modelName) { pool = p; } });
+    if (!pool || !pool.projects || !pool.projects.length) { return null; }
+    var tot = pool.projects.reduce(function (s, x) { return s + (x.hours || 0); }, 0);
+    if (!(tot > 0)) { return null; }
+    return pool.projects.map(function (x) {
+      return { name: x.name, share: (x.hours || 0) / tot };
+    }).filter(function (o) { return o.share > 0; });
+  }
+
+  /* build 时挂上最新的 hover 上下文，供 zr mousemove 处理器读取；key 用于去重 */
+  var capHover = null;
+  /* 自绘 tooltip 元素（pointer-events:none，不会被光标压住，避免 ECharts 自带的
+     item tooltip 被程序化 showTip 唤起后又被自身鼠标逻辑收掉、hover 一闪就没） */
+  var capTipEl = null;
+
+  function cap5minOf(dayLabel) {
+    var a = archiveOf(dayLabel);
+    var s = a && a.capacity_5min;
+    return (s && s.times && s.times.length) ? s : null;
+  }
+
+  /* 某机型逐 5 分钟的在册卡数（capacity_5min 快照）：掉卡会让它随时间变化，
+     汇总表用它算「总卡数区间 / 总卡时」，时序图 hover 与明细表用它展示该时刻的具体卡数。 */
+  function cap5minCardsOf(dayLabel, modelName) {
+    var s = cap5minOf(dayLabel);
+    if (!s || !s.models) { return null; }
+    for (var i = 0; i < s.models.length; i++) {
+      if (s.models[i].name === modelName) { return s.models[i].cards || null; }
+    }
+    return null;
+  }
+
+  var HAS_CAP_5MIN = days.some(function (d) { return !!cap5minOf(d); });
+
+  /* 「资源类型」下拉筛选：默认选中第一个具体机型（跳过「全部」）；选中某机型时该图只画这一条线。
+     选项由归档里出现过的机型名动态生成，不写死名单；统一按机型简称排序，
+     与色卡 / 图例 / Runner 机型图保持同一套顺序。 */
+  var cap5minPick = '全部';
+  var CAP_MODELS = (function () {
+    var seen = {}, out = [];
+    days.forEach(function (d) {
+      var s = cap5minOf(d);
+      if (!s) { return; }
+      s.models.forEach(function (m) {
+        if (seen[m.name]) { return; }
+        seen[m.name] = 1; out.push(m.name);
+      });
+    });
+    out.sort(function (a, b) { return poolShort(a).localeCompare(poolShort(b)); });
+    return out;
+  })();
+
+  var capChart = mount('chart-cap-5min', HAS_CAP_5MIN, function (st) {
+    capHover = null;
+    if (capTipEl) { capTipEl.style.display = 'none'; }
+    var s = cap5minOf(days[st.day]);
+    if (!s) {
+      return { animation: false, textStyle: { fontFamily: FONT, color: C.ink } };
+    }
+    /* 只保留所选时段内的帧（与顶部「日期＋时段」联动） */
+    var keep = [];
+    for (var i = 0; i < s.times.length; i++) {
+      var h = parseInt(s.times[i].slice(0, 2), 10);
+      if (h >= st.start && h < st.end) { keep.push(i); }
+    }
+    if (!keep.length) {
+      return {
+        animation: false, textStyle: { fontFamily: FONT, color: C.ink },
+        title: {
+          text: '当前时段没有容量快照', left: 'center', top: 'middle',
+          textStyle: { color: C.label, fontSize: 13, fontWeight: 'normal', fontFamily: FONT }
+        }
+      };
+    }
+    var pick = function (arr) { return keep.map(function (i) { return arr[i]; }); };
+    var times = pick(s.times);
+    var colorOf = modelColorOf();
+    var util = capUtil;
+    /* 只留有实际占用的机型（无占用自然不显示）；图例上显示的是机型简称，故按简称排序 */
+    var models = s.models.map(function (m) {
+      return {
+        name: m.name,
+        color: colorOf[m.name] || C.other,
+        cards: pick(m.cards),
+        used: pick(m.used),
+        sum: keep.reduce(function (a, i) { return a + m.used[i]; }, 0)
+      };
+    }).filter(function (m) { return m.sum > 0.5; })
+      .sort(function (a, b) { return poolShort(a.name).localeCompare(poolShort(b.name)); });
+    if (cap5minPick !== '全部') {
+      models = models.filter(function (m) { return m.name === cap5minPick; });
+    }
+    if (!models.length) {
+      return {
+        animation: false, textStyle: { fontFamily: FONT, color: C.ink },
+        title: {
+          text: (cap5minPick === '全部' ? '当前时段没有机型占用数据'
+                                        : cap5minPick + ' 在此时段没有占用数据'),
+          left: 'center', top: 'middle',
+          textStyle: { color: C.label, fontSize: 13, fontWeight: 'normal', fontFamily: FONT }
+        }
+      };
+    }
+    capHover = { models: models, times: times, dayLabel: days[st.day], key: '', html: null };
+
+    var series = models.map(function (m) {
+      return {
+        name: m.name, type: 'line', symbol: 'none', smooth: false,
+        lineStyle: { color: m.color, width: 2 }, itemStyle: { color: m.color },
+        emphasis: { focus: 'series' },
+        data: m.cards.map(function (c, k) { return util(m.used[k], c); })
+      };
+    });
+
+    var cellL = 'padding:0 14px 2px 0;white-space:nowrap;border-bottom:none';
+    var cellR = 'padding:0 0 2px 0;text-align:right;white-space:nowrap;border-bottom:none';
+    var short = function (n) { return poolShort(n); };
+    /* 自绘 tooltip 的正文：单机型使用率 + 该机型各社区占比/占卡数 */
+    var capTipHtml = function (si, idx) {
+      var m = models[si] || models[0];
+      if (!m) { return ''; }
+      var used = m.used[idx] || 0;
+      var cards = m.cards[idx] || 0;
+      var uv = util(used, cards);
+      var dot = function (color) {
+        return '<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:' +
+          color + ';margin-right:6px;vertical-align:middle"></i>';
+      };
+      var row = function (label, dotside, text) {
+        return '<tr><td style="' + cellL + '">' + dotside + label + '</td>' +
+          '<td style="' + cellR + '">' + text + '</td></tr>';
+      };
+      var html = row(esc(short(m.name)), dot(m.color),
+        (uv === null ? '—' : uv + '%') +
+        ' <span style="color:' + C.label + '">(' + fmt(used) + '/' + fmt(cards) + ')</span>');
+      /* 社区拆分：归档只有整天「机型×社区」卡时，按当天占比把该机型此刻的占卡数分摊到各社区。
+         社区占比＝该社区分摊到的卡数 ÷ 该机型在册总卡数（相对总卡，而不是相对已使用）；
+         因此各行占比之和＝该机型的使用率。 */
+      var mix = modelOrgMix(capHover.dayLabel, m.name);
+      if (mix && mix.length && used > 0) {
+        html += '<tr><td colspan="2" style="padding:3px 0 5px 0;border-bottom:1px solid ' +
+          C.border + '"></td></tr>';
+        html += row('<span style="color:' + C.label + '">各社区占总卡</span>', '', '');
+        var pctOf = function (frac) {
+          return cards > 0 ? (frac * used / cards * 100) : 0;
+        };
+        var top = mix.slice(0, 8);
+        top.forEach(function (o) {
+          html += row(esc(o.name), '',
+            pctOf(o.share).toFixed(1) + '% · ' + fmt(Math.round(o.share * used)) + ' 卡');
+        });
+        if (mix.length > top.length) {
+          var rest = mix.slice(top.length).reduce(function (a, o) { return a + o.share; }, 0);
+          html += row('其余 ' + (mix.length - top.length) + ' 个社区', '',
+            pctOf(rest).toFixed(1) + '% · ' + fmt(Math.round(rest * used)) + ' 卡');
+        }
+      }
+      return '<div style="margin-bottom:4px;font-size:11px;color:' + C.label + '">' +
+        esc(times[idx]) + ' · ' + esc(short(m.name)) + '</div>' +
+        '<table style="border-collapse:collapse;font-size:12px;line-height:18px;' +
+        'font-family:' + FONT + ';">' + html + '</table>';
+    };
+    capHover.html = capTipHtml;
+    return {
+      animation: false,
+      textStyle: { fontFamily: FONT, color: C.ink },
+      grid: { left: 8, right: 22, top: 30, bottom: 4, containLabel: true },
+      legend: {
+        type: 'scroll', top: 0, left: 'center', icon: 'roundRect',
+        itemWidth: 12, itemHeight: 3, itemGap: 12,
+        textStyle: { color: C.label, fontSize: 11, fontFamily: FONT },
+        formatter: short
+      },
+      /* tooltip 由下方自绘（capTipEl），这里关掉 ECharts 自带 tooltip，避免它自己的
+         鼠标逻辑把程序化唤起的提示收掉，造成 hover 一闪就没 */
+      tooltip: { show: false },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: times,
+        axisLine: { lineStyle: { color: C.grid } },
+        axisTick: { show: false },
+        axisLabel: {
+          color: C.label, fontSize: 11, margin: 8,
+          /* 每整点标一次（HH:00），其余留白，避免 288 个点把轴挤满 */
+          interval: function (idx, val) { return String(val).slice(3) === '00'; }
+        }
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: C.label, fontSize: 11, formatter: '{value}%' },
+        splitLine: { lineStyle: { color: C.grid, width: 1, type: 'dashed' } }
+      },
+      series: series
+    };
+  });
+
+  /* 曲线本身没有 symbol，trigger:'item' 不会自己触发；用 zrender 的 mousemove 找最近的一条线，
+     再用自绘 tooltip 只展示那一条——即「hover 哪条显示哪条」。 */
+  if (capChart && capChart.getZr) {
+    (function () {
+      var zr = capChart.getZr();
+      /* 自绘 tooltip：pointer-events:none，绝不会被光标压住或被 ECharts 收掉 */
+      var tip = document.createElement('div');
+      tip.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;display:none;' +
+        'pointer-events:none;box-sizing:border-box;min-width:120px;' +
+        'background:' + baseTooltip.backgroundColor + ';' +
+        'border:' + baseTooltip.borderWidth + 'px solid ' + baseTooltip.borderColor + ';' +
+        'padding:' + baseTooltip.padding[0] + 'px ' + baseTooltip.padding[1] + 'px;' +
+        'color:' + baseTooltip.textStyle.color + ';' +
+        'font-size:' + baseTooltip.textStyle.fontSize + 'px;' +
+        'font-family:' + FONT + ';' + baseTooltip.extraCssText;
+      document.body.appendChild(tip);
+      capTipEl = tip;
+      var hide = function () {
+        if (capHover) { capHover.key = ''; }
+        tip.style.display = 'none';
+        capChart.dispatchAction({ type: 'downplay' });
+      };
+      zr.on('mousemove', function (e) {
+        if (!capHover || !capHover.models.length || !capHover.html) { return; }
+        var px = (e.offsetX != null) ? e.offsetX : e.zrX;
+        var py = (e.offsetY != null) ? e.offsetY : e.zrY;
+        var xy;
+        try { xy = capChart.convertFromPixel({ gridIndex: 0 }, [px, py]); }
+        catch (err) { return; }
+        if (!xy) { return; }
+        var idx = (typeof xy[0] === 'number')
+          ? Math.round(xy[0]) : capHover.times.indexOf(xy[0]);
+        var n = capHover.models[0].cards.length;
+        if (!(idx >= 0 && idx < n)) { hide(); return; }
+        var yv = xy[1];
+        var best = -1, bestD = Infinity;
+        for (var si = 0; si < capHover.models.length; si++) {
+          var u = capUtil(capHover.models[si].used[idx] || 0, capHover.models[si].cards[idx] || 0);
+          if (u == null) { continue; }
+          var d = Math.abs(u - yv);
+          if (d < bestD) { bestD = d; best = si; }
+        }
+        if (best < 0) { hide(); return; }
+        var key = best + '|' + idx;
+        if (key !== capHover.key) {
+          capHover.key = key;
+          tip.innerHTML = capHover.html(best, idx);
+          capChart.dispatchAction({ type: 'downplay' });
+          capChart.dispatchAction({ type: 'highlight', seriesIndex: best, dataIndex: idx });
+        }
+        /* 定位：默认贴光标右下，越界翻到另一侧；用画布 rect 换算到视口坐标 */
+        tip.style.display = 'block';
+        var rect = capChart.getDom().getBoundingClientRect();
+        var cx = rect.left + px, cy = rect.top + py;
+        var tw = tip.offsetWidth, th = tip.offsetHeight;
+        var tx = cx + 14, ty = cy + 14;
+        if (tx + tw > window.innerWidth - 4) { tx = cx - tw - 14; }
+        if (ty + th > window.innerHeight - 4) { ty = cy - th - 14; }
+        tip.style.left = Math.max(4, tx) + 'px';
+        tip.style.top = Math.max(4, ty) + 'px';
+      });
+      zr.on('globalout', hide);
+    })();
+  }
+
+  /* ---------- 3. 每日同窗口卡时结构：按指令停做 ----------
+   * 单日口径下「每日」只剩一天，这一段留着也只是把一根柱子画出来，先整段下线。
+   * 注意 trendAttributed / trendUnattributed 不能一起删：下面的分时引擎用它们
+   * 对齐「天 → 小时」的列合计，删掉热力图会失去约束。
+   */
+
+  /* ---------- 4. 时段热力图（单日 × 24 小时） ----------
+   * 构造方式：先用「项目 × 天」整型矩阵对齐两个边际（行＝项目区间总量，列＝每日合计），
+   * 再用最大余数法把每个格子切成 24 个小时，从而保证
+   *   小时合计 = 每日合计 = 区间总量，任何口径切换都不会出现数字打架。
+   */
+  var HOURS = 24;
+  /* 每小时容量 = 13 集群总卡数 × 1 小时 = 1,406 卡时
+     （旧口径是 TOTAL_CAPACITY / 天数 / 24，对 5 分钟快照做积分） */
+  var SLOT_CAP = TOTAL_CARDS; // 每小时容量 1,406 卡时
+
+  /* ---------- 社区不再有「形态表」：社区列表与每小时用量全部来自归档，
+     这里只保留资源池形态（构造回退用），没有出现过的社区不参与渲染 ---------- */
+  // 每个资源池的时段形态：训练池偏夜间，CI 池偏白天，实验室池昼夜差异小
+  var CLUSTER_KIND = {
+    gy006: { peak: 14, amp: 0.14 },
+    gy003: { peak: 13, amp: 0.13 },
+    'gy-001': { peak: 15, amp: 0.13 },
+    'gy-004': { peak: 12, amp: 0.12 },
+    'gy-005': { peak: 14, amp: 0.12 },
+    'hk-001': { peak: 16, amp: 0.11 },
+    'cn12-001': { peak: 11, amp: 0.10 },
+    'aiframework-hb3': { peak: 20, amp: 0.14 },
+    'verl-hb3': { peak: 21, amp: 0.12 },
+    'wlcb-001': { peak: 10, amp: 0.10 },
+    'sh-001': { peak: 9, amp: 0.09 },
+    'sh-002': { peak: 8, amp: 0.08 },
+    'sz-lab': { peak: 2, amp: 0.07 }
+  };
+
+  function slotShape(peak, amp) {
+    var w = [];
+    for (var h = 0; h < HOURS; h++) {
+      var d = h - peak;
+      if (d > 12) { d -= 24; }
+      if (d < -12) { d += 24; }
+      w.push(Math.round((1 + amp * Math.cos(d / 24 * 2 * Math.PI)) * 1000) / 1000);
+    }
+    return w;
+  }
+
+  /* 最大余数法：把 total 按 weights 切成整数，且严格合计等于 total */
+  function apportion(total, weights) {
+    var out = weights.map(function () { return 0; });
+    if (!(total > 0)) { return out; }
+    var sum = weights.reduce(function (s, w) { return s + w; }, 0);
+    if (!(sum > 0)) { return out; }
+    var raw = weights.map(function (w) { return total * w / sum; });
+    var used = 0;
+    raw.forEach(function (v, i) { out[i] = Math.floor(v); used += out[i]; });
+    var order = raw.map(function (v, i) { return { i: i, frac: v - Math.floor(v) }; })
+      .sort(function (a, b) { return b.frac - a.frac || a.i - b.i; });
+    var need = total - used;
+    for (var k = 0; k < need && order.length; k++) {
+      out[order[k % order.length].i] += 1;
+    }
+    return out;
+  }
+
+  /* 整型矩阵：行合计＝rowTotals，列合计＝colTotals，两者都严格对齐 */
+  function solveDayMatrix(rowTotals, colTotals, biasOf) {
+    var rows = rowTotals.length;
+    var cols = colTotals.length;
+    var matrix = [];
+    var remain = colTotals.slice();
+    for (var r = 0; r < rows; r++) {
+      var bias = biasOf(r);
+      var weights = [];
+      for (var c = 0; c < cols; c++) {
+        weights.push(Math.max(bias[c], 0.01) * Math.max(remain[c], 0));
+      }
+      var alloc = apportion(rowTotals[r], weights);
+      var overflow = 0;
+      for (c = 0; c < cols; c++) {
+        if (alloc[c] > remain[c]) {
+          overflow += alloc[c] - remain[c];
+          alloc[c] = remain[c];
+        }
+      }
+      while (overflow > 0) {
+        var best = -1;
+        var bestCap = 0;
+        for (c = 0; c < cols; c++) {
+          var cap = remain[c] - alloc[c];
+          if (cap > bestCap) { bestCap = cap; best = c; }
+        }
+        if (best < 0) { break; }
+        var give = Math.min(overflow, bestCap);
+        alloc[best] += give;
+        overflow -= give;
+      }
+      for (c = 0; c < cols; c++) { remain[c] -= alloc[c]; }
+      matrix.push(alloc);
+    }
+    return matrix;
+  }
+
+  var slotData = (function () {
+    var dCount = days.length;
+
+    /* 社区维度：直接用归档里的 by_hour（每小时真实卡时），
+       不再按合成形状摊分，也不再补「未分配 runner」行 ——
+       采集到的 pod 里没有归属信息的那些已经在归档里落成「未归属」社区，重复补行会双计 */
+    var byProject = {};
+    projects.forEach(function (p) {
+      var rows = [];
+      for (var d = 0; d < dCount; d++) {
+        var src = null;
+        projectsOf(days[d]).forEach(function (q) { if (q.name === p.name) { src = q; } });
+        var row = [];
+        for (var h = 0; h < HOURS; h++) {
+          row.push(src && typeof src.byHour[h] === 'number' ? src.byHour[h] : 0);
+        }
+        rows.push(row);
+      }
+      byProject[p.name] = rows;
+    });
+
+    /* 每小时整体占用（各社区之和）＝社区维热力图的分母 */
+    var total = [];
+    for (var d = 0; d < dCount; d++) {
+      var row = [];
+      for (var h = 0; h < HOURS; h++) { row.push(0); }
+      projects.forEach(function (p) {
+        var src = byProject[p.name][d];
+        for (var i = 0; i < HOURS; i++) { row[i] += src[i]; }
+      });
+      total.push(row);
+    }
+
+    /* ③ 资源池维度：归档缺失时的构造回退（有归档时 windowState 优先走 realClusterDim） */
+    function clusterShape(r) {
+      var conf = CLUSTER_KIND[clusters[r].name] || { peak: 14, amp: 0.12 };
+      var hs = slotShape(conf.peak, conf.amp);
+      var out = [];
+      for (var d = 0; d < dCount; d++) {
+        var dayF = 1 + 0.06 * Math.sin((d + 1) * (r + 2) * 0.61);
+        for (var h = 0; h < HOURS; h++) { out.push(Math.max(hs[h] * dayF, 0.01)); }
+      }
+      return out;
+    }
+
+    var colMean = 0;
+    for (var k = 0; k < clusters.length; k++) { colMean += clusters[k].occupied; }
+    colMean = Math.round(colMean / (dCount * HOURS));
+    var clusterCols = [];
+    for (var j = 0; j < dCount * HOURS; j++) { clusterCols.push(colMean); }
+
+    var clusterGrid = solveDayMatrix(
+      clusters.map(function (c) { return c.occupied; }),
+      clusterCols,
+      clusterShape
+    );
+
+    function reshape(row) {
+      var m = [];
+      for (var d = 0; d < dCount; d++) { m.push(row.slice(d * HOURS, d * HOURS + HOURS)); }
+      return m;
+    }
+
+    /* 社区维的「没采到」判定沿用归档的覆盖秒数：覆盖为 0 的小时留白 */
+    var projArchive = archiveOf(days[0]);
+    var projCov = projArchive ? [projArchive.hour_coverage_seconds] : null;
+
+    /* ④ 两个纵轴维度：资源池 / 社区 */
+    var dims = [
+      {
+        key: 'cluster',
+        label: '资源池',
+        unit: 'capacity',
+        rows: clusters.map(function (c, i) {
+          return {
+            name: c.name,
+            note: '单日容量 ' + fmt(c.capacity) + ' 卡时',
+            /* clusters[].capacity 是单日卡时，换算到单小时要除以 天数×24（当前天数＝1） */
+            capPerHour: c.capacity / (dCount * HOURS),
+            matrix: reshape(clusterGrid[i])
+          };
+        })
+      },
+      {
+        key: 'project',
+        label: '社区',
+        unit: 'share',
+        rows: projects.map(function (p) {
+          var mainRepo = p.repos.length ? p.repos[0].name : '—';
+          return {
+            name: p.name,
+            note: '区间 ' + fmt(Math.round(p.hours * 10) / 10) + ' 卡时 · Pod ' + fmt(p.pods) +
+              ' · 主仓 ' + mainRepo,
+            capPerHour: 0,
+            matrix: byProject[p.name],
+            cov: projCov
+          };
+        })
+      }
+    ];
+
+    dims.forEach(function (dim) {
+      dim.total = 0;
+      dim.rows.forEach(function (row) {
+        row.total = 0;
+        row.dayTotals = row.matrix.map(function (r) {
+          return r.reduce(function (s, v) { return s + v; }, 0);
+        });
+        row.total = row.dayTotals.reduce(function (s, v) { return s + v; }, 0);
+        dim.total += row.total;
+      });
+    });
+
+    var dimByKey = {};
+    dims.forEach(function (d) { dimByKey[d.key] = d; });
+
+    return {
+      days: days,
+      hours: HOURS,
+      total: total,
+      byProject: byProject,
+      dims: dims,
+      dimByKey: dimByKey
+    };
+  })();
+
+  (function () {
+
+    var dateEl = document.getElementById('slot-date');
+    var hoursEl = document.getElementById('hour-range');
+    var hourLabelEl = document.getElementById('hour-range-label');
+    var hourResetEl = document.getElementById('hour-reset');
+
+    /* ---------- 日期控件：min＝最早归档日，max＝最新归档日，默认落在「当天」 ---------- */
+    var TODAY = (function () {
+      var t = new Date();
+      return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate());
+    })();
+
+    /* 日期控件当前值对应的天数下标；选到窗口外就落到最新一天 */
+    function curDayIdx() {
+      var v = dateEl && dateEl.value ? dateEl.value : '';
+      for (var i = 0; i < days.length; i++) { if (days[i] === v) { return i; } }
+      return days.length - 1;
+    }
+
+    (function initDate() {
+      if (!dateEl || !days.length) { return; }
+      dateEl.min = days[0];
+      dateEl.max = days[days.length - 1];
+      /* 默认选「当天」；当天没有归档时落到最新一天 */
+      dateEl.value = days.indexOf(TODAY) >= 0 ? TODAY : days[days.length - 1];
+    })();
+
+    /* ---------- 每天的可选小时区间 [lo, hi) ----------
+     * lo＝第一个采到数据的小时（采集从这时才开始），hi＝最后一个采到数据的小时 + 1；
+     * 当天再把 hi 收到「已经走完的整点」：16:10 时最多看到 16:00，16–17 这段不给选。
+     * 该天完全没有归档时退回 0–24。 */
+    function hourBounds(idx) {
+      var a = archiveOf(days[idx]);
+      var cov = (a && a.hour_coverage_seconds) || [];
+      var lo = -1, hi = -1, h;
+      for (h = 0; h < HOURS; h++) {
+        if ((cov[h] || 0) > 0) {
+          if (lo < 0) { lo = h; }
+          hi = h;
+        }
+      }
+      if (lo < 0) { lo = 0; hi = HOURS; } else { hi += 1; }
+      /* 当天：上界＝当前整点（这个小时还没走完，不算可选），默认选择＝这段可选区间的全部 */
+      if (days[idx] === TODAY) {
+        var nowH = new Date().getHours();
+        if (nowH < hi) { hi = nowH; }
+      }
+      if (hi <= lo) { hi = Math.min(HOURS, lo + 1); }
+      return { lo: lo, hi: hi };
+    }
+
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function hhmm(h) { return pad(h) + ':00'; }
+
+    /* ---------- 时段选择：24 个小时格子 ----------
+     * 交互照日期区间来：第一次点＝起点，第二次点＝终点（含该小时），选中段标浅蓝；
+     * 起点定了之后鼠标划过会预览整段；「重置」回到该天默认区间（采集起 → 现在）。
+     * 状态只有 sel.start / sel.end 两个整数（左闭右开），windowState() 从这里读。
+     * 可点范围由 hourBounds() 决定：采集没覆盖的小时直接禁用、不上色。
+     */
+    var initBounds = hourBounds(curDayIdx());
+    var sel = { start: initBounds.lo, end: initBounds.hi };
+    var anchor = null;   /* 已点了起点、正在等终点 */
+    var hoverH = null;   /* 预览用：鼠标当前所在小时 */
+
+    function paintHours() {
+      if (!hoursEl) { return; }
+      var b = hourBounds(curDayIdx());
+      var lo = sel.start, hi = sel.end;
+      if (anchor !== null && hoverH !== null) {
+        lo = Math.min(anchor, hoverH);
+        hi = Math.max(anchor, hoverH) + 1;
+      }
+      var cells = hoursEl.children;
+      for (var h = 0; h < cells.length; h++) {
+        var c = cells[h];
+        var off = h < b.lo || h >= b.hi;
+        var inR = !off && h >= lo && h < hi;
+        c.className = 'hourbar__cell' + (off ? ' is-off' : '') + (inR ? ' is-in' : '') +
+          (inR && (h === lo || h === hi - 1) ? ' is-edge' : '');
+        c.disabled = off;
+        c.setAttribute('aria-pressed', inR ? 'true' : 'false');
+        c.title = hhmm(h) + ' – ' + hhmm(h + 1) + (off ? '（不在采集范围）' : '');
+      }
+      if (hourLabelEl) {
+        hourLabelEl.textContent = anchor !== null
+          ? '再点终点小时（当前起点 ' + hhmm(anchor) + '）'
+          : hhmm(sel.start) + '–' + hhmm(sel.end) + ' · ' + (sel.end - sel.start) + ' 小时';
+      }
+    }
+
+    /* 日期变了：按新的一天重算可选区间。
+     * reset=true（切换日期/初始化）时，默认选中该天「全部可选时段」[lo, hi)；
+     * reset=false（用户点了小时格子）时，只把越界的选择收回来，保留用户的选择。 */
+    function syncHours(reset) {
+      var b = hourBounds(curDayIdx());
+      if (reset) {
+        sel.start = b.lo;
+        sel.end = b.hi;
+      } else {
+        if (sel.start < b.lo) { sel.start = b.lo; }
+        if (sel.end > b.hi) { sel.end = b.hi; }
+        if (sel.end <= sel.start) { sel.start = b.lo; sel.end = b.hi; }
+      }
+      anchor = null;
+      hoverH = null;
+      paintHours();
+    }
+
+    function commitRange(s, e) {
+      var b = hourBounds(curDayIdx());
+      s = Math.max(b.lo, Math.min(b.hi - 1, s));
+      e = Math.max(b.lo + 1, Math.min(b.hi, e));
+      if (e <= s) { return; }
+      sel.start = s;
+      sel.end = e;
+      anchor = null;
+      hoverH = null;
+      paintHours();
+      onChange();
+    }
+
+    (function buildHours() {
+      if (!hoursEl) { return; }
+      var html = [];
+      for (var h = 0; h < HOURS; h++) {
+        html.push('<button class="hourbar__cell" type="button" data-hour="' + h +
+          '" title="' + hhmm(h) + ' – ' + hhmm(h + 1) + '" aria-pressed="false">' + h + '</button>');
+      }
+      hoursEl.innerHTML = html.join('');
+
+      hoursEl.addEventListener('click', function (ev) {
+        if (ev.target && ev.target.disabled) { return; }
+        var v = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-hour') : null;
+        if (v === null) { return; }
+        var h = parseInt(v, 10);
+        if (isNaN(h)) { return; }
+        if (anchor === null) {          /* 第一次点：记起点，等终点 */
+          anchor = h;
+          hoverH = h;
+          paintHours();
+          return;
+        }
+        commitRange(Math.min(anchor, h), Math.max(anchor, h) + 1);
+      });
+
+      hoursEl.addEventListener('mouseover', function (ev) {
+        if (anchor === null) { return; }
+        if (ev.target && ev.target.disabled) { return; }
+        var v = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-hour') : null;
+        if (v === null) { return; }
+        var h = parseInt(v, 10);
+        if (isNaN(h) || h === hoverH) { return; }
+        hoverH = h;
+        paintHours();
+      });
+
+      hoursEl.addEventListener('mouseleave', function () {
+        if (anchor === null) { return; }
+        hoverH = anchor;
+        paintHours();
+      });
+
+      if (hourResetEl) {
+        hourResetEl.addEventListener('click', function () {
+          var b = hourBounds(curDayIdx());
+          commitRange(b.lo, b.hi);
+        });
+      }
+      paintHours();
+    })();
+
+    var dayIndex = {};
+    days.forEach(function (d, i) { dayIndex[d] = i; });
+
+    function pickDay() {
+      var value = dateEl && dateEl.value ? dateEl.value : '';
+      var idx = dayIndex[value];
+      if (idx === undefined) {
+        /* 选到窗口外就回落到最新一天，并把控件值改回来，
+           否则会出现「控件显示某天、图上画的是另一天」的错位 */
+        idx = days.length - 1;
+        if (dateEl) { dateEl.value = days[idx]; }
+      }
+      return idx;
+    }
+
+    /* 当前激活的 Tab：resource＝资源运营（全天口径），queue＝Runner 排队（保留时段筛选） */
+    function activeTab() {
+      var t = document.querySelector('#global-tabs .tab.is-active');
+      return t ? t.getAttribute('data-tab') : 'resource';
+    }
+
+    /* 读一次控件状态：日期 → 第几天，起止小时 → 窗口 */
+    function windowState() {
+      var day = pickDay();
+      /* 资源运营页不再提供时段选择，整页数据固定按全天 00:00–24:00 计算 */
+      if (activeTab() === 'resource') {
+        return { day: day, start: 0, end: HOURS, span: HOURS, archive: archiveOf(days[day]) };
+      }
+      var b = hourBounds(day);
+      var s = sel.start;
+      var e = sel.end;
+      if (isNaN(s) || s < b.lo) { s = b.lo; }
+      if (isNaN(e) || e > b.hi) { e = b.hi; }
+      if (e <= s) { e = Math.min(b.hi, s + 1); }
+      return {
+        day: day,
+        start: s,
+        end: e,
+        span: e - s,
+        archive: archiveOf(days[day])
+      };
+    }
+
+    function dayLabel(st) {
+      return dateEl && dateEl.value ? dateEl.value : days[st.day];
+    }
+
+    /* 页面上写死的数字都改成占位节点，随筛选重写：一处改动，图表与文案同步 */
+    function setText(id, text) {
+      var node = document.getElementById(id);
+      if (node) { node.textContent = text; }
+    }
+
+    function windowTag(st) {
+      return days[st.day] + ' ' + (st.span === HOURS ? '全天' : hhmm(st.start) + '–' + hhmm(st.end));
+    }
+
+    /* 真实归档的窗口口径：容量 = Σ卡数 × 实际覆盖小时数（不是筛选出来的整时段），
+       占用 = 该窗口内各小时卡时之和。没采到的小时既不进分子也不进分母，
+       所以「刚采了半小时」时 KPI 也不会被 24 小时的分母稀释成 3% */
+    function archiveWindow(st) {
+      return archiveWindowOf(st.archive, st.start, st.end);
+    }
+
+    function updateCopy(st) {
+      /* 有归档就用归档口径：KPI 不能因为图表改动而回到构造值 */
+      var real = archiveWindow(st);
+      var cap = real ? real.cap : SLOT_CAP * st.span;
+      var pcap = cap;      /* 排名分母＝该窗口真实容量卡时（Σ卡数 × 实际覆盖小时） */
+      var tag = windowTag(st);
+
+      setText('range-projects', tag);
+      setText('den-projects', fmt(Math.round(pcap)));
+      setText('range-model-hour', tag);
+      setText('range-card-delta', tag);
+      setText('range-cap-5min', tag);
+
+      /* 社区（项目）维度：全部来自归档 projects[]，该窗口卡时 > 0 才进榜 */
+      var ranked = projects.map(function (p) {
+        return { name: p.name, hours: sumWindow(slotData.byProject[p.name][st.day], st.start, st.end) };
+      }).filter(function (d) {
+        return d.hours > 0;
+      }).sort(function (a, b) { return b.hours - a.hours; });
+      /* 已分配＝挂得上社区（有 organization / 仓库首段）的卡时；
+         「未归属」是采到但挂不上社区的，归入未分配，不进已分配构成环 */
+      var allHours = ranked.reduce(function (s, d) { return s + d.hours; }, 0);
+      var unHours = ranked.reduce(function (s, d) {
+        return s + (d.name === UNASSIGNED_NAME ? d.hours : 0);
+      }, 0);
+      var attributed = Math.max(0, allHours - unHours);
+      var alloc = ranked.filter(function (d) { return d.name !== UNASSIGNED_NAME; });
+      var top4 = alloc.slice(0, 4).reduce(function (s, d) { return s + d.hours; }, 0);
+      var top3 = alloc.slice(0, 3).reduce(function (s, d) { return s + d.hours; }, 0);
+      var restN = Math.max(0, alloc.length - 4);
+      var restHours = Math.max(0, attributed - top4);
+
+      setText('tk-p-one', ranked.length ? ranked[0].name : '—');
+      setText('tk-p-top', pct(ranked.length ? ranked[0].hours : 0, pcap || 1));
+      setText('tk-p-four', pct(top4, pcap || 1));
+      setText('tk-p-rest-n', String(restN));
+      setText('tk-p-rest', pct(restHours, pcap || 1));
+      setText('tk-s-four', pct(top4, attributed || 1));
+      setText('tk-s-rest-n', String(restN));
+      setText('tk-s-rest', pct(restHours, attributed || 1));
+
+      /* KPI 三卡（整体卡时 / Pod 占用 / Top3）：与图表同源同窗口。
+         分母＝Σ卡数 × 实际覆盖小时数、占用＝窗口内卡时之和（见 archiveWindow）；
+         Top3 由归档 projects[] 现算，不再有构造值 */
+      var occupied = real ? real.occupied : sumWindow(slotData.total[st.day], st.start, st.end);
+
+      setText('kpi-cards', fmt(real ? real.cards : SLOT_CAP));
+      setText('kpi-cap', fmt(Math.round(cap)));
+      setText('kpi-hours', real ? String(Math.round(real.hours * 100) / 100) : String(st.span));
+      setText('kpi-occupied', fmt(Math.round(occupied)));
+      setText('kpi-util', pct(occupied, cap || 1));
+      setText('kpi-top3', (top3 / (cap || 1) * 100).toFixed(1));
+      setText('kpi-top3-attr', pct(top3, attributed || 1));
+    }
+
+    /* ---------- 明细表：社区 × 窗口 ----------
+     * 行＝归档 projects[] 里真实出现过的社区（organization 原值），出现几个列几个，没出现的没有行；
+     * 卡时与排名图、KPI 用同一个窗口求和，不另算一套。
+     * tfoot 只合计「已分配」：「未归属」单独列一行（它是采到但挂不上社区的量），
+     * 不计入已分配合计，否则会把挂不上社区的部分算成社区用量。 */
+    function esc(s) {
+      return String(s).replace(/[&<>"]/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch];
+      });
+    }
+
+    function dec(n) {
+      return Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    }
+
+    /* 卡时/Pod 常落在 1 以下（短任务多），小于 10 时给两位小数，否则 0.0 会把差异抹平 */
+    function rate(v) {
+      return v >= 10 ? dec(v) : v.toFixed(2);
+    }
+
+    /* 占比格子：数字 + 一条 48px 的迷你条，条宽就是占比本身（超过 100% 截断到 100%） */
+    function shareCell(value, whole) {
+      var p = whole > 0 ? value / whole * 100 : 0;
+      return '<span class="share-cell"><span class="metric">' + p.toFixed(1) + '%</span>' +
+        '<span class="share-track"><i style="width:' +
+        Math.max(0, Math.min(100, p)).toFixed(1) + '%"></i></span></span>';
+    }
+
+    function renderDetail(st) {
+      var tbody = document.getElementById('detail-rows');
+      if (!tbody) { return; }
+
+      var real = archiveWindow(st);
+      var cap = real && real.cap > 0 ? real.cap : SLOT_CAP * st.span;
+      var when = st.span === HOURS ? '全天' : hhmm(st.start) + '–' + hhmm(st.end);
+
+      var rows = projects.map(function (p) {
+        var hours = sumWindow(slotData.byProject[p.name][st.day], st.start, st.end);
+        /* Pod 数按卡时同比缩放，与排名图 tooltip 用同一算法 */
+        var pods = p.hours > 0 ? Math.max(0, Math.round(p.pods * hours / p.hours)) : 0;
+        return {
+          name: p.name,
+          hours: hours,
+          pods: pods,
+          repo: p.repos.length ? p.repos[0].name : '—',
+          unassigned: p.name === UNASSIGNED_NAME
+        };
+      }).filter(function (d) {
+        return d.hours > 0;
+      }).sort(function (a, b) { return b.hours - a.hours; });
+
+      var attributed = rows.reduce(function (s, d) { return s + (d.unassigned ? 0 : d.hours); }, 0);
+      var sumPods = rows.reduce(function (s, d) { return s + (d.unassigned ? 0 : d.pods); }, 0);
+      var unHours = rows.reduce(function (s, d) { return s + (d.unassigned ? d.hours : 0); }, 0);
+      var realN = rows.filter(function (d) { return !d.unassigned; }).length;
+
+      /* 标题只数「真社区」：「未归属」是兜底行，不算一个社区 */
+      setText('detail-title', realN + ' 个社区卡时明细（' + dayLabel(st) + ' ' + when + '）');
+
+      tbody.innerHTML = rows.map(function (d) {
+        return '<tr>' +
+          '<td class="prj">' + esc(d.name) + '</td>' +
+          '<td class="num">' + dec(d.hours) + '</td>' +
+          '<td class="num">' + shareCell(d.hours, cap) + '</td>' +
+          '<td class="num col-opt">' + (d.unassigned ? '—' : shareCell(d.hours, attributed)) + '</td>' +
+          '<td class="num col-opt">' + fmt(d.pods) + '</td>' +
+          '<td class="num col-opt">' + (d.pods > 0 ? rate(d.hours / d.pods) : '—') + '</td>' +
+          '<td class="num col-opt">—</td>' +
+          '<td class="col-opt"><span class="repo">' + esc(d.repo) + '</span></td>' +
+          '</tr>';
+      }).join('');
+
+      setText('detail-sum-label', '合计（已分配 ' + rows.filter(function (d) { return !d.unassigned; }).length + ' 个社区）');
+      setText('detail-sum-hours', dec(attributed));
+      setText('detail-sum-share', pct(attributed, cap || 1));
+      setText('detail-sum-attr', '100.0%');
+      setText('detail-sum-pods', fmt(sumPods));
+      setText('detail-sum-per', sumPods > 0 ? rate(attributed / sumPods) : '—');
+
+      /* 结论句：卡时/Pod 的量级区间（识别「少任务吃大卡」的社区），以及未归属还剩多少 */
+      var per = rows.filter(function (d) { return !d.unassigned && d.pods > 0; })
+        .map(function (d) { return { name: d.name, v: d.hours / d.pods }; })
+        .sort(function (a, b) { return b.v - a.v; });
+      var bits = [];
+      if (per.length) {
+        bits.push('卡时/Pod 区间 ' + rate(per[per.length - 1].v) + '（' + per[per.length - 1].name + '）–' +
+          rate(per[0].v) + '（' + per[0].name + '），越高说明单任务占卡越多');
+      }
+      if (unHours > 0.05) {
+        bits.push('另有 ' + dec(unHours) + ' 卡时（占整体 ' + pct(unHours, cap || 1) +
+          '）挂不上社区，列在「未归属」行、不计入已分配合计');
+      }
+      setText('detail-takeaway', bits.join('；') + '。');
+    }
+
+    /* ---------- Runner 排队（按任务名归类）----------
+     * 数据源＝归档 runner.tasks[]（emit_archive_js.py 由 env 记录按 job_display_name 归一产出：
+     *   排队区间 = [created_at - wait_duration, created_at)，运行区间 = [created_at, expires_at)）。
+     * 时序按「5 分钟一桶、一天 288 桶」统计：r5/w5 是 [值, 游程长度, ...] 游程编码
+     * （非零桶只占 ~6%，编码后体积约为原始数组的 1/7），decode5 负责还原成 288 长数组。
+     * 这里只按「所选日期的整天」统计：p50/p90 是整天分位，无法按小时窗口重算，
+     * 所以时段筛选对本 tab 不生效（切到本 tab 时刻意把时段控件收起）。
+     */
+    var RUNNER_CACHE = {};
+    var BUCKETS5 = 288;                      /* 一天 288 个 5 分钟桶 */
+    var BUCKET_LABELS5 = (function () {
+      var out = [];
+      for (var i = 0; i < BUCKETS5; i++) {
+        out.push(pad(Math.floor(i * 5 / 60)) + ':' + pad((i * 5) % 60));
+      }
+      return out;
+    })();
+
+    /* 游程编码还原成长度 BUCKETS5 的数组：开头零游程已保留，末尾零游程靠初始化的 0 补齐 */
+    function decode5(flat) {
+      var arr = [], i;
+      for (i = 0; i < BUCKETS5; i++) { arr.push(0); }
+      if (!flat) { return arr; }
+      var idx = 0;
+      for (i = 0; i + 1 < flat.length; i += 2) {
+        var v = flat[i], c = flat[i + 1], t;
+        for (t = 0; t < c && idx < BUCKETS5; t++) { arr[idx++] = v; }
+      }
+      return arr;
+    }
+
+    /* 时序区间跟顶部「全局筛选 · 时段」走；粒度按区间跨度自动适配：
+     *   <3h → 5 分钟，<12h → 15 分钟，其余 → 30 分钟。
+     *   粒度 gran＝每根柱聚合几个 5 分钟桶（5 / 15 / 30 分钟 → 1 / 3 / 6）。 */
+    var GRAN_CFG = {
+      '5': { group: 1, gran: '5 分钟', barMax: 26 },
+      '15': { group: 3, gran: '15 分钟', barMax: 18 },
+      '30': { group: 6, gran: '30 分钟', barMax: 14 }
+    };
+
+    /* 粒度：默认按区间跨度自适应（<3h 用 5 分钟、<12h 用 15 分钟、其余 30 分钟），
+     * 也允许在图上手动切换。手动选择只在「当前日期 + 当前时段」内保持，
+     * 日期或时段一变就回到默认规则。 */
+    var runnerGranSel = null;             /* null = 按规则自动；'5' / '15' / '30' = 手动 */
+    var runnerGranSig = '';               /* 当前日期+时段签名，变化时把手动选择重置为自动 */
+    function runnerGranAuto(span) {
+      return span < 3 ? '5' : (span < 12 ? '15' : '30');
+    }
+
+    function runnerGranFor(span) {
+      return runnerGranSel || runnerGranAuto(span);
+    }
+
+    /* 0~24 的整点文案：24 是当天末尾，显示 24:00；其余补零 */
+    function hourText(h) { return h >= 24 ? '24:00' : pad(h) + ':00'; }
+
+    /* 把 288 桶的 5 分钟序列按当前「粒度 × 区间」聚合，返回
+     * { labels, pc, pq, c, q, denom, b0, b1, cfg, interval }。
+     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：占用 / 申请卡数取自归档
+     * runner.models[] 的 rc5 / wc5，每个 5 分钟桶就是该时段内申请卡数之和（整数，无小数）。
+     * 15 / 30 分钟粒度只取时段起点那个 5 分钟桶的瞬时值，不做区间平均——回填数据还原不出
+     * 真实执行时长，逐桶平均只会造出「半张卡」这种无意义的小数；每个粒度都是一个精确时刻。
+     * pc / pq 是「占该作用域在册总卡数 denom 的百分比」，两段堆叠之和允许超过 100%；
+     * c / q 为原始整数卡数，nr / nw 为该时刻运行 / 排队实例数（供 tooltip 展示），
+     * b0/b1 记每根柱覆盖的 5 分钟桶下标，供点击下钻反查。 */
+    function runnerSeriesData(st) {
+      var models = runnerModels(st);
+      var sel = models.filter(function (m) { return m.name === runnerModelSel; });
+      var fullC = [], fullQ = [], fullR = [], fullW = [], i;
+      for (i = 0; i < BUCKETS5; i++) { fullC.push(0); fullQ.push(0); fullR.push(0); fullW.push(0); }
+      sel.forEach(function (m) {
+        var cc = decode5(m.rc5), qq = decode5(m.wc5);
+        var rr = decode5(m.r5), ww = decode5(m.w5);
+        for (i = 0; i < BUCKETS5; i++) {
+          fullC[i] += cc[i]; fullQ[i] += qq[i];
+          fullR[i] += rr[i]; fullW[i] += ww[i];
+        }
+      });
+      /* 分母 = 当前选中车型的在册卡数 */
+      var reg = runnerRegCards(st), denom = 0;
+      sel.forEach(function (m) { denom += (reg[m.name] || 0); });
+      /* 该时刻的具体在册卡数（容量快照）：掉卡会让它小于全天在册数。
+         100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。 */
+      var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
+      var cards5 = [];
+      for (i = 0; i < BUCKETS5; i++) {
+        cards5.push(capCards ? (capCards[i] || 0) : denom);
+      }
+      var cfg = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
+      var start = Math.max(0, Math.min(23, st.start)) * 12;
+      var end = Math.max(1, Math.min(24, st.end)) * 12;
+      if (end <= start) { end = Math.min(BUCKETS5, start + 12); }
+      var labels = [], c = [], q = [], nr = [], nw = [], b0 = [], b1 = [], j;
+      if (cfg.group <= 1) {
+        for (i = start; i < end; i++) {
+          labels.push(BUCKET_LABELS5[i]);
+          c.push(fullC[i]); q.push(fullQ[i]);
+          nr.push(fullR[i]); nw.push(fullW[i]);
+          b0.push(i); b1.push(i + 1);
+        }
+      } else {
+        for (i = start; i < end; i += cfg.group) {
+          j = Math.min(end, i + cfg.group);
+          labels.push(BUCKET_LABELS5[i]);
+          /* 取时段起点这一刻的瞬时卡数，不做区间平均（见上方口径说明） */
+          c.push(fullC[i]); q.push(fullQ[i]);
+          nr.push(fullR[i]); nw.push(fullW[i]);
+          b0.push(i); b1.push(j);
+        }
+      }
+      function asPct(arr) {
+        return arr.map(function (v) {
+          return denom > 0 ? Math.round(v / denom * 1000) / 10 : 0;
+        });
+      }
+      /* x 轴刻度自适应稀疏：控制在约 12 个以内，区间短时全部显示 */
+      var interval = labels.length <= 12 ? 0 : Math.ceil(labels.length / 12) - 1;
+      return { labels: labels, c: c, q: q, nr: nr, nw: nw,
+               pc: asPct(c), pq: asPct(q), denom: denom, cards5: cards5,
+               b0: b0, b1: b1, cfg: cfg, interval: interval };
+    }
+
+    function runnerOf(dayLabel) {
+      if (RUNNER_CACHE[dayLabel]) { return RUNNER_CACHE[dayLabel]; }
+      var a = archiveOf(dayLabel);
+      var r = (a && a.runner) ? a.runner : { tasks: [], models: [], totals: {} };
+      if (!r.models) { r.models = []; }
+      RUNNER_CACHE[dayLabel] = r;
+      return r;
+    }
+
+    function runnerModels(st) { return runnerOf(days[st.day]).models || []; }
+
+    /* 默认选中汇总表当前排序下的第一行；用户手动点过之后听用户的（排序不会改变已选数据），
+     * 换到该机型不存在的日期时再回落到当天的第一行。 */
+    function runnerEnsureSel(st) {
+      var rows = runnerTableRows(st);
+      if (!rows.length) { runnerModelSel = null; runnerSelUser = false; return; }
+      if (runnerSelUser) {
+        if (rows.some(function (x) { return x.m.name === runnerModelSel; })) { return; }
+        runnerSelUser = false;                     /* 原机型当天不存在 → 回默认 */
+      }
+      runnerModelSel = rows[0].m.name;
+    }
+
+    /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：既是汇总表
+     * 「总卡数」列，也是时序图算「占在册卡数」比例时的分母基准。 */
+    function runnerRegCards(st) {
+      var reg = {};
+      clustersOf(days[st.day]).forEach(function (c) {
+        (c.models || []).forEach(function (m) {
+          reg[m.name] = (reg[m.name] || 0) + (m.cards || 0);
+        });
+      });
+      return reg;
+    }
+
+    var runnerModelSel = null;            /* 选中的资源类型；渲染后恒为某一条，不提供「全部」 */
+    var runnerSelUser = false;            /* 用户是否手动改过选择；false = 跟随默认（表格第一行） */
+    var runnerDrill = null;               /* 下钻的时段 { b0, b1, label }；null = 未下钻（明细分区收起） */
+    var runnerDrillProject = '';          /* 明细表社区筛选；'' = 全部 */
+    var runnerDrillQuery = '';            /* 明细表仓库/任务名搜索关键词 */
+    var runnerSortKey = 'name';           /* 汇总表排序字段；默认按资源类型名升序 */
+    var runnerSortDir = 'asc';
+    var drillSortKey = null;              /* 明细表排序字段；null = 默认按运行+排队实例数降序 */
+    var drillSortDir = 'desc';
+    var runnerDrillOpen = {};             /* 明细表里已展开的任务 id（查看单实例）；手风琴，最多一个 */
+    var runnerDrillCtx = '';              /* 展开态的上下文（时刻+机型），切换时自动清空 */
+    var RUNNER_SDATA = null;              /* 最近一次时序数据（柱子点击下钻时复用桶下标） */
+    var runnerCharts = { series: null };
+
+    function queueVisible() {
+      var p = document.querySelector('.tabpanel[data-panel="queue"]');
+      return !!(p && !p.hidden);
+    }
+
+    /* 时长文案：与全局约定一致（4m 20s / 1h 02m 05s，不带小数） */
+    function durText(sec) {
+      var s = Math.round(sec || 0);
+      if (s <= 0) { return '—'; }
+      var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+      var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+      if (h > 0) { return h + 'h ' + pad(m) + 'm ' + pad(r) + 's'; }
+      if (m > 0) { return m + 'm ' + pad(r) + 's'; }
+      return r + 's';
+    }
+
+    /* 实例区间是「相对当天 00:00 CST 的秒数」，可跨天为负 / 超过 86400；
+       这里还原成绝对时间，供时刻任务明细展开后的单实例行展示。 */
+    function absTime(day, sec) {
+      var t = new Date(new Date(day + 'T00:00:00+08:00').getTime() + (sec || 0) * 1000);
+      var p = function (n) { return (n < 10 ? '0' : '') + n; };
+      return t.getFullYear() + '/' + p(t.getMonth() + 1) + '/' + p(t.getDate()) + ' ' +
+        p(t.getHours()) + ':' + p(t.getMinutes()) + ':' + p(t.getSeconds());
+    }
+
+    /* 时段任务明细的生效区间：未点柱子时默认取顶部「全局筛选 · 时段」所选区间，
+     * 点了柱子则下钻到该时段（b0/b1 为 5 分钟桶下标）。 */
+    function runnerDrillRange(st) {
+      if (runnerDrill) { return runnerDrill; }
+      var b0 = Math.max(0, Math.min(23, st.start)) * 12;
+      var b1 = Math.max(1, Math.min(24, st.end)) * 12;
+      if (b1 <= b0) { b1 = Math.min(BUCKETS5, b0 + 12); }
+      return { b0: b0, b1: b1 };
+    }
+
+    /* 表头排序：字符串按中文排序，数值按大小；同值按名称兜底，保证顺序稳定 */
+    function sortRows(rows, key, dir, valOf, nameOf) {
+      var sign = dir === 'desc' ? -1 : 1;
+      rows.sort(function (a, b) {
+        var va = valOf(a, key), vb = valOf(b, key);
+        if (typeof va === 'string' || typeof vb === 'string') {
+          return String(va).localeCompare(String(vb), 'zh') * sign;
+        }
+        return (((va || 0) - (vb || 0)) * sign) ||
+          String(nameOf(a)).localeCompare(String(nameOf(b)), 'zh');
+      });
+    }
+
+    function syncSortHeaders(tableId, key, dir) {
+      var ths = document.querySelectorAll('#' + tableId + ' th[data-sort]'), i;
+      for (i = 0; i < ths.length; i++) {
+        var on = ths[i].getAttribute('data-sort') === key;
+        ths[i].classList.toggle('sort-asc', on && dir === 'asc');
+        ths[i].classList.toggle('sort-desc', on && dir === 'desc');
+      }
+    }
+
+    function bindSort(tableId, onPick) {
+      var table = document.getElementById(tableId);
+      if (!table) { return; }
+      table.addEventListener('click', function (ev) {
+        var node = ev.target;
+        while (node && node !== table && !(node.getAttribute && node.getAttribute('data-sort'))) {
+          node = node.parentNode;
+        }
+        if (!node || node === table) { return; }
+        onPick(node.getAttribute('data-sort'));
+      });
+    }
+
+    /* 资源类型汇总表：一行一个资源类型，点击行可切换时序图作用域；默认按资源类型名升序，
+     * 其余列可点表头排序。所有列都跟随顶部「日期＋时段」，口径见 runnerTableRows。 */
+    /* 等待时长分位：与出包层 pct() 同口径（升序后取 len*q 位置） */
+    function pctVals(vals, q) {
+      if (!vals.length) { return 0; }
+      var vs = vals.slice().sort(function (a, b) { return a - b; });
+      return vs[Math.min(vs.length - 1, Math.floor(vs.length * q))];
+    }
+
+    /* 某机型在 [b0,b1) 这组 5 分钟桶内的任务数：按任务 id（社区×仓库×任务名）去重，
+       与「时刻任务明细」的行维度一致，同一任务并发多个 pod 只算 1 个任务。
+       inst 每项 [运行起, 运行止, 排队起, 排队止, 排队时长秒, 卡数, 任务id]，单位秒。
+       run = 执行任务数：运行或排队区间命中窗口的任务并集，保证包含「排队任务数」；
+       wait = 排队任务数：排队区间命中窗口的任务。 */
+    function runnerWindowTasks(m, b0, b1) {
+      var t0 = b0 * 300, t1 = b1 * 300;
+      var inst = m.inst || [];
+      var runIds = {}, waitIds = {}, waits = [];
+      for (var i = 0; i < inst.length; i++) {
+        var x = inst[i];
+        var isRun = x[0] < t1 && x[1] > t0;
+        var isWait = x[4] > 0 && x[3] > x[2] && x[2] < t1 && x[3] > t0;
+        var id = x[6];
+        if (isRun || isWait) { runIds[id] = 1; }
+        if (isWait) { waitIds[id] = 1; waits.push(x[4]); }
+      }
+      return { run: Object.keys(runIds).length, wait: Object.keys(waitIds).length, waits: waits };
+    }
+
+    /* 汇总表的数据行（含在册卡数区间 / 总卡时），按当前排序状态排好；表格渲染与默认选中共用。
+       全部列都跟随顶部「日期＋时段」：
+         总卡数 = 该时段内 5 分钟容量快照的最小~最大在册卡数（掉卡会让它变成区间）；
+         总卡时 = 该时段在册卡数的积分；占用卡时 = 实例区间与时段交集的卡时；
+         执行/排队任务数 = 该时段内命中窗口的任务数（按社区×仓库×任务名去重，与时刻明细行维度一致）；
+         平均/P90/最大等待 = 实例排队时长分布；全天窗口的占用卡时直接用归档天级值。 */
+    function runnerTableRows(st) {
+      var day = days[st.day];
+      var models = runnerModels(st);
+      var reg = runnerRegCards(st);
+      var b0 = Math.max(0, Math.min(23, st.start)) * 12;
+      var b1 = Math.max(1, Math.min(24, st.end)) * 12;
+      if (b1 <= b0) { b1 = Math.min(BUCKETS5, b0 + 12); }
+      var fullDay = (b0 === 0 && b1 === BUCKETS5);
+      var hours = (b1 - b0) / 12;
+      var rows = models.map(function (m) {
+        var cards5 = cap5minCardsOf(day, m.name);
+        var regMin = 0, regMax = 0, cap = 0, b;
+        if (cards5) {
+          var lo = Infinity, hi = -Infinity;
+          for (b = b0; b < b1; b++) {
+            var v = cards5[b] || 0;
+            cap += v;
+            /* 偶发 0 值多为采集毛刺（前后仍是满卡），不参与区间下限，避免把区间显示成 0~N */
+            if (v > 0) {
+              if (v < lo) { lo = v; }
+              if (v > hi) { hi = v; }
+            }
+          }
+          regMin = isFinite(lo) ? lo : 0;
+          regMax = isFinite(hi) ? hi : 0;
+          cap = cap * 5 / 60;
+        } else {
+          regMin = regMax = reg[m.name] || 0;
+          cap = regMax * hours;
+        }
+        var w = runnerWindowTasks(m, b0, b1);
+        var running = w.run, waiting = w.wait;
+        var waits = w.waits;
+        var avg = waits.length
+          ? Math.round(waits.reduce(function (s, v) { return s + v; }, 0) / waits.length) : 0;
+        var p90 = pctVals(waits, 0.9);
+        var pmax = waits.length ? Math.max.apply(null, waits) : 0;
+        var occ = m.cards;
+        if (!fullDay) {
+          occ = 0;
+          var inst = m.inst || [], t0 = b0 * 300, t1 = b1 * 300;
+          for (var k = 0; k < inst.length; k++) {
+            var x = inst[k];
+            var a = Math.max(x[0], t0), z = Math.min(x[1], t1);
+            if (z > a) { occ += x[5] * (z - a) / 3600; }
+          }
+        }
+        return { m: m, name: m.name, running: running, waiting: waiting,
+                 avg: avg, p90: p90, pmax: pmax,
+                 regMin: regMin, regMax: regMax, reg: regMax, cap: cap, occ: occ };
+      });
+      sortRows(rows, runnerSortKey, runnerSortDir, function (x, k) { return x[k]; },
+               function (x) { return x.name; });
+      return rows;
+    }
+
+    function renderRunnerTable(st) {
+      var body = document.getElementById('runner-table-body');
+      if (!body) { return; }
+      var rows = runnerTableRows(st);
+      body.innerHTML = rows.map(function (x) {
+        var m = x.m;
+        var regTxt = '—';
+        if (x.regMax > 0) {
+          regTxt = (x.regMin !== x.regMax) ? fmt(x.regMin) + '–' + fmt(x.regMax) : fmt(x.regMax);
+        }
+        return '<tr' + (m.name === runnerModelSel ? ' class="is-sel"' : '') +
+          ' data-model="' + esc(m.name) + '">' +
+          '<td>' + esc(m.name) + '</td>' +
+          '<td class="num">' + fmt(x.running) + '</td>' +
+          '<td class="num">' + fmt(x.waiting) + '</td>' +
+          '<td class="num">' + durText(x.avg) + '</td>' +
+          '<td class="num">' + durText(x.p90) + '</td>' +
+          '<td class="num">' + durText(x.pmax) + '</td>' +
+          '<td class="num">' + regTxt + '</td>' +
+          '<td class="num">' + (x.cap > 0 ? fmt(Math.round(x.cap)) : '—') + '</td>' +
+          '<td class="num">' + (x.occ > 0 ? fmt(Math.round(x.occ)) : '—') + '</td>' +
+          '</tr>';
+      }).join('') || '<tr><td colspan="9">所选日无 Runner 记录</td></tr>';
+      syncSortHeaders('runner-table', runnerSortKey, runnerSortDir);
+    }
+
+    /* 社区下拉：只列出当前时段内实际有任务的社区，并保留仍有效的已选值 */
+    function syncDrillProjects(rows) {
+      var sel = document.getElementById('runner-drill-project');
+      if (!sel) { return; }
+      var seen = {}, list = [];
+      rows.forEach(function (x) {
+        var p = x.t.project || '未归属';
+        if (!seen[p]) { seen[p] = 1; list.push(p); }
+      });
+      list.sort(function (a, b) { return a.localeCompare(b, 'zh'); });
+      if (runnerDrillProject && list.indexOf(runnerDrillProject) < 0) {
+        runnerDrillProject = '';
+      }
+      var html = '<option value="">全部社区</option>' + list.map(function (p) {
+        return '<option value="' + esc(p) + '">' + esc(p) + '</option>';
+      }).join('');
+      if (sel.innerHTML !== html) { sel.innerHTML = html; }
+      sel.value = runnerDrillProject;
+    }
+
+    /* 展开后的单实例明细：编号从 1 自增，按排队开始时间升序；
+       只列该时刻仍在运行 / 排队的实例，状态即排队 / 执行。 */
+    var INST_ST_TEXT = { queued: '排队', running: '执行', ended: '已结束' };
+
+    /* 私仓黑名单：token 访问不到的仓库（tools/check_gh_repos.js 生成），编号不给链接 */
+    var GH_BLOCKED = {};
+    (window.GH_BLOCKED_REPOS || []).forEach(function (r) {
+      GH_BLOCKED[String(r).toLowerCase()] = 1;
+    });
+
+    function instStatus(x, t) {
+      if (x[4] > 0 && x[2] <= t && t < x[3]) { return 'queued'; }
+      if (x[0] <= t && t < x[1]) { return 'running'; }
+      return 'ended';
+    }
+
+    function drillInstTable(kids, day, tSec, repo, plat) {
+      var list = kids.slice().sort(function (a, b) {
+        return a[2] - b[2] || a[0] - b[0] || String(a[7]).localeCompare(String(b[7]));
+      });
+      var platKey = String(plat || '').toLowerCase();
+      var repoKey = String(repo || '').toLowerCase();
+      /* 编号跳流水线：平台不同，路径不同。
+         GitHub → https://github.com/{repo}/actions/runs/{run_id}
+         GitCode → {repository_url 去 .git}/actions/runs/{run_id}/job/{job_external_id}
+         私仓黑名单（GH_BLOCKED）里的仓库不给链接；缺 run_id 时编号纯文本。 */
+      function noCellOf(x, no) {
+        var run = x[9];
+        if (!run) { return '#' + no; }
+        if (platKey === 'gitcode') {
+          var base = String(x[11] || '').replace(/\.git$/i, '');
+          if (!base && repo) { base = 'https://gitcode.com/' + repo; }
+          var job = x[10];
+          if (!base || !job) { return '#' + no; }
+          return '<a class="rd-link" href="' + esc(base) + '/actions/runs/' + esc(run) +
+            '/job/' + esc(job) + '" target="_blank" rel="noopener noreferrer" ' +
+            'title="打开 GitCode 流水线任务">#' + no + '</a>';
+        }
+        if (platKey === 'github' || (!platKey && repo)) {
+          if (!repo || GH_BLOCKED[repoKey]) { return '#' + no; }
+          return '<a class="rd-link" href="https://github.com/' + esc(repo) +
+            '/actions/runs/' + esc(run) + '" target="_blank" rel="noopener noreferrer" ' +
+            'title="打开 GitHub 流水线">#' + no + '</a>';
+        }
+        return '#' + no;
+      }
+      var head = '<colgroup><col style="width:7%"><col style="width:17%"><col style="width:17%">' +
+        '<col style="width:17%"><col style="width:9%"><col style="width:11%">' +
+        '<col style="width:11%"><col style="width:11%"></colgroup>' +
+        '<thead><tr><th class="num">编号</th><th>排队开始</th><th>开始执行</th><th>执行结束</th>' +
+        '<th>状态</th><th class="num">排队时长</th><th class="num">执行时长</th>' +
+        '<th class="num">卡数</th></tr></thead>';
+      var rows = list.map(function (x, i) {
+        var st = instStatus(x, tSec);
+        var q = absTime(day, x[2]);
+        var end = x[8] ? '—' : absTime(day, x[1]);
+        var exec = durText(x[1] - x[0]) + (st === 'running' && x[8] ? '+' : '');
+        var no = i + 1;
+        var noCell = noCellOf(x, no);
+        return '<tr>' +
+          '<td class="num">' + noCell + '</td>' +
+          '<td>' + q + '</td>' +
+          '<td>' + absTime(day, x[0]) + '</td>' +
+          '<td>' + end + '</td>' +
+          '<td><span class="rd-st ' + st + '">' + INST_ST_TEXT[st] + '</span></td>' +
+          '<td class="num">' + (x[4] > 0 ? durText(x[4]) : '0s') + '</td>' +
+          '<td class="num">' + exec + '</td>' +
+          '<td class="num">' + fmt(x[5]) + '</td>' +
+          '</tr>';
+      }).join('');
+      return '<table class="rd-sub">' + head + '<tbody>' + rows + '</tbody></table>';
+    }
+
+    /* 时刻任务明细：只看当前选中资源类型的任务（任务 models 里含该机型）。
+     * 柱子代表一个精确时刻（时段起点桶），行按「社区 × 仓库 × 平台 × 任务名」聚合：
+     * 运行 / 排队任务数、占用 / 申请卡数、P90 / 最大排队全部由该时刻的实例状态推出；
+     * 总卡数 = 该时刻容量快照的在册卡数（掉卡时小于全天值）；括号内百分比 = 该卡数 / 全天在册总卡数。 */
+    function renderRunnerDrill(st) {
+      var body = document.getElementById('runner-drill-body');
+      if (!body) { return; }
+      var d = runnerDrillRange(st);
+      var reg = runnerRegCards(st)[runnerModelSel] || 0;
+      /* 该时刻的在册总卡数（容量快照）：掉卡会让它小于全天在册数；无快照时回落到全天值 */
+      var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
+      var totalCards = (capCards && capCards[d.b0] > 0) ? capCards[d.b0] : reg;
+      function cardTxt(v) {
+        if (!(v > 0)) { return '—'; }
+        return fmt(v) + (reg > 0 ? ' (' + (Math.round(v / reg * 1000) / 10) + '%)' : '');
+      }
+      /* 展开单实例：按任务 id 归组该机型在选中时刻仍存活（运行或排队）的实例，
+         与行上的「运行任务 / 排队任务」严格同口径（已结束的实例不列出）。
+         实例结构：[运行起, 运行止, 排队起, 排队止, 等待秒, 卡数, 任务id, 实例名, 未释放,
+         run_id, job_external_id, repository_url]，
+         时间是相对当天 00:00 CST 的秒数，可跨天为负 / 超过 86400；
+         末尾三个字段仅供「编号」跳流水线（GitHub 用 run_id，GitCode 用 run_id + job_external_id）。 */
+      var ctxKey = d.b0 + '|' + runnerModelSel;
+      if (runnerDrillCtx !== ctxKey) {
+        runnerDrillCtx = ctxKey;
+        runnerDrillOpen = {};
+      }
+      var tSec = d.b0 * 300;
+      var instMap = {};
+      var modelRow = (runnerOf(days[st.day]).models || []).filter(function (m) {
+        return m.name === runnerModelSel;
+      })[0];
+      ((modelRow && modelRow.inst) || []).forEach(function (x) {
+        var running = x[0] <= tSec && tSec < x[1];
+        var queued = x[4] > 0 && x[2] <= tSec && tSec < x[3];
+        if (!running && !queued) { return; }
+        if (!instMap[x[6]]) { instMap[x[6]] = []; }
+        instMap[x[6]].push(x);
+      });
+      var rows = [];
+      (runnerOf(days[st.day]).tasks || []).forEach(function (t) {
+        /* 任务归属按实际出现过的机型判断（mmk），不能用卡时——只在排队、没有运行卡时的
+         * 任务卡时为 0，会被漏掉，导致明细汇总小于机型总量。 */
+        var owned = t.mmk ? t.mmk.indexOf(runnerModelSel) >= 0
+          : Object.keys(t.models || {}).indexOf(runnerModelSel) >= 0;
+        if (!owned) { return; }
+        var kids = instMap[t.id] || [];
+        /* 行值全部由实例瞬时状态推出：运行 / 排队数、占用 / 申请卡数；
+           P90 / 最大排队直接取该时刻存活实例记录的排队时长——记录能查到就说明
+           排队已结束、时长是确定值，所以运行中的实例也计入（无排队记 0s）。 */
+        var r = 0, w = 0, rc = 0, wc = 0, waits = [];
+        kids.forEach(function (x) {
+          var s = instStatus(x, tSec);
+          if (s === 'running') { r++; rc += x[5]; }
+          else if (s === 'queued') { w++; wc += x[5]; }
+          waits.push(x[4]);
+        });
+        if (r <= 0 && w <= 0) { return; }
+        rows.push({ t: t, kids: kids, r: r, w: w, rc: rc, wc: wc,
+                    p90: pctVals(waits, 0.9),
+                    pmax: waits.length ? Math.max.apply(null, waits) : 0 });
+      });
+      rows.sort(function (a, b) {
+        return (b.r + b.w) - (a.r + a.w) ||
+          a.t.name.localeCompare(b.t.name) ||
+          String(a.t.repo).localeCompare(String(b.t.repo)) ||
+          String(a.t.platform || '').localeCompare(String(b.t.platform || ''));
+      });
+      syncDrillProjects(rows);
+      var q = runnerDrillQuery.trim().toLowerCase();
+      var shown = rows.filter(function (x) {
+        if (runnerDrillProject && (x.t.project || '未归属') !== runnerDrillProject) { return false; }
+        if (q) {
+          var repo = (x.t.repo || '').toLowerCase();
+          var name = (x.t.name || '').toLowerCase();
+          var plat = (x.t.platform || '').toLowerCase();
+          var wf = (x.t.workflow || '').toLowerCase();
+          if (repo.indexOf(q) < 0 && name.indexOf(q) < 0 && plat.indexOf(q) < 0 &&
+              wf.indexOf(q) < 0) { return false; }
+        }
+        return true;
+      });
+      if (drillSortKey) {
+        sortRows(shown, drillSortKey, drillSortDir, function (x, k) {
+          if (k === 'r') { return x.r; }
+          if (k === 'w') { return x.w; }
+          if (k === 'p90') { return x.p90 || 0; }
+          if (k === 'pmax') { return x.pmax || 0; }
+          if (k === 'total') { return totalCards; }
+          if (k === 'rc') { return x.rc || 0; }
+          if (k === 'wc') { return x.wc || 0; }
+          return 0;
+        }, function (x) { return x.t.name; });
+      }
+      var view = document.getElementById('runner-drill-view');
+      var keepTop = view ? view.scrollTop : 0;
+      /* 平台徽标：gitcode / github / codearts，判不出时显示「—」 */
+      function platTag(p) {
+        if (!p) { return '—'; }
+        return '<span class="rd-plat rd-plat--' + esc(p) + '">' + esc(p) + '</span>';
+      }
+      body.innerHTML = shown.map(function (x) {
+        var kids = x.kids || [];
+        var open = !!runnerDrillOpen[x.t.id];
+        var tr = '<tr class="rd-task' + (open ? ' is-open' : '') + '"' +
+          (kids.length ? ' data-task="' + x.t.id + '"' : '') + '>' +
+          '<td>' + esc(x.t.project || '未归属') + '</td>' +
+          '<td><span class="repo">' + esc(x.t.repo || '—') + '</span></td>' +
+          '<td>' + platTag(x.t.platform) + '</td>' +
+          '<td class="rd-wf" title="' + esc(x.t.workflow || '') + '">' +
+            esc(x.t.workflow || '—') + '</td>' +
+          '<td class="rd-name">' + esc(x.t.name) + '</td>' +
+          '<td class="num">' + fmt(x.r) + '</td>' +
+          '<td class="num">' + fmt(x.w) + '</td>' +
+          '<td class="num">' + durText(x.p90) + '</td>' +
+          '<td class="num">' + durText(x.pmax) + '</td>' +
+          '<td class="num">' + (totalCards > 0 ? fmt(totalCards) : '—') + '</td>' +
+          '<td class="num">' + cardTxt(x.rc) + '</td>' +
+          '<td class="num">' + cardTxt(x.wc) + '</td>' +
+          '<td class="rd-toggle"' +
+            (kids.length ? ' title="点击展开单实例明细"' : '') + '>' +
+            '<span class="rd-chev' + (kids.length ? '' : ' is-empty') +
+              (open ? ' is-open' : '') + '">▸</span>' +
+          '</td>' +
+          '</tr>';
+        if (open && kids.length) {
+          tr += '<tr class="rd-detail"><td colspan="13">' +
+            drillInstTable(kids, days[st.day], tSec, x.t.repo, x.t.platform) + '</td></tr>';
+        }
+        return tr;
+      }).join('') || ('<tr><td colspan="13">' +
+        (rows.length ? '没有符合筛选条件的任务' : '该时刻没有运行 / 排队任务') + '</td></tr>');
+      if (view) { view.scrollTop = keepTop; }
+      var count = shown.length === rows.length
+        ? rows.length + ' 个任务'
+        : shown.length + ' / ' + rows.length + ' 个任务';
+      setText('runner-drill-crumb', '时刻 ' + BUCKET_LABELS5[d.b0] + ' · ' + count);
+      syncSortHeaders('runner-drill-table', drillSortKey, drillSortDir);
+    }
+
+    /* 顶部「资源类型汇总」常驻；底部「时刻任务明细」默认收起，点时序图柱子才展开。 */
+    function runnerApplyView(st) {
+      var on = !!runnerDrill;
+      var sec = document.getElementById('runner-drill-section');
+      if (sec) { sec.hidden = !on; }
+      renderRunnerTable(st);
+      if (on) { renderRunnerDrill(st); }
+    }
+
+    function ensureRunnerCharts() {
+      var e1 = document.getElementById('chart-runner-series');
+      if (e1 && !runnerCharts.series) {
+        runnerCharts.series = echarts.init(e1, null, { renderer: 'svg' });
+        instances.push(runnerCharts.series);
+        /* 点击柱子 → 展开底部「时刻任务明细」并下钻到该时刻；再点同一根柱子 → 收起明细 */
+        runnerCharts.series.on('click', function (p) {
+          var d = RUNNER_SDATA;
+          if (!d || p.dataIndex == null || !d.b0) { return; }
+          var b0 = d.b0[p.dataIndex], b1 = d.b1[p.dataIndex];
+          if (runnerDrill && runnerDrill.b0 === b0 && runnerDrill.b1 === b1) {
+            runnerDrill = null;
+          } else {
+            runnerDrill = { b0: b0, b1: b1 };
+            /* 换时段重新下钻时，筛选条件回到默认（全部社区、无关键词） */
+            runnerDrillProject = '';
+            runnerDrillQuery = '';
+            var sInp = document.getElementById('runner-drill-search');
+            if (sInp) { sInp.value = ''; }
+          }
+          renderRunner(windowState());
+          var sec = document.getElementById('runner-drill-section');
+          if (runnerDrill && sec && sec.scrollIntoView) {
+            sec.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        });
+      }
+    }
+
+    /* 运行 / 排队时序：所选资源类型逐 5 分钟「占在册卡数」的堆叠柱。
+     * 下段＝已占用卡数占比（青绿），上段＝排队申请卡数占比（琥珀黄），两段之和允许超过 100%；
+     * 100% 处画一条参考线。tooltip 给总卡数、已分配（任务数/卡数）、未分配、排队申请（任务数/卡数）及占比。
+     * 柱子点击见 ensureRunnerCharts 里绑定的下钻（同一根再点一次收起明细）。 */
+    function runnerSeriesOption(st) {
+      var d = runnerSeriesData(st);
+      RUNNER_SDATA = d;
+      return {
+        animation: false,
+        textStyle: { fontFamily: FONT, color: C.ink },
+        grid: { left: 8, right: 16, top: 30, bottom: 24, containLabel: true },
+        legend: {
+          data: ['已占用卡数', '排队申请卡数'], right: 0, top: 0,
+          itemWidth: 12, itemHeight: 8,
+          textStyle: { color: C.label, fontSize: 11 }
+        },
+        tooltip: {
+          trigger: 'axis',
+          appendToBody: baseTooltip.appendToBody,
+          backgroundColor: baseTooltip.backgroundColor,
+          borderColor: baseTooltip.borderColor,
+          borderWidth: baseTooltip.borderWidth,
+          padding: baseTooltip.padding,
+          extraCssText: baseTooltip.extraCssText,
+          textStyle: baseTooltip.textStyle,
+          axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(11,18,32,0.06)' } },
+          formatter: function (ps) {
+            var idx = ps[0].dataIndex;
+            var used = d.c[idx], queued = d.q[idx];
+            /* 总卡数取该时刻的容量快照（掉卡时小于全天在册数）；没有快照时回落到全天在册数 */
+            var total = (d.cards5 && d.cards5[idx] > 0)
+              ? Math.round(d.cards5[idx]) : Math.round(d.denom);
+            var free = Math.max(0, total - used);
+            var dot = function (color) {
+              return '<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:' +
+                color + ';margin-right:6px;vertical-align:middle"></i>';
+            };
+            var pctOf = function (v) {
+              return d.denom > 0 ? (Math.round(v / d.denom * 1000) / 10) + '%' : '0%';
+            };
+            var s = '<b>' + (d.labels[idx] || ps[0].axisValue) + '</b>';
+            s += '<br>总卡数：' + fmt(total) + ' 张';
+            s += '<br>' + dot(C.series3) + '已分配资源：' + fmt(d.nr[idx]) + ' 个任务 · ' +
+                 fmt(used) + ' 张卡（' + pctOf(used) + '）';
+            s += '<br>' + dot('#94A3B8') + '未分配资源：' + fmt(free) + ' 张卡（' + pctOf(free) + '）';
+            s += '<br>' + dot(C.warning) + '排队申请资源：' + fmt(d.nw[idx]) + ' 个任务 · ' +
+                 fmt(queued) + ' 张卡（' + pctOf(queued) + '）';
+            return s;
+          }
+        },
+        xAxis: {
+          type: 'category', boundaryGap: true, data: d.labels,
+          axisLine: { lineStyle: { color: C.grid } },
+          axisTick: { show: false },
+          axisLabel: { color: C.label, fontSize: 10, interval: d.interval }
+        },
+        yAxis: {
+          type: 'value', name: '占在册卡数',
+          nameTextStyle: { color: C.label, fontSize: 10 },
+          axisLine: { show: false }, axisTick: { show: false },
+          axisLabel: { color: C.label, fontSize: 10, formatter: '{value}%' },
+          splitLine: { lineStyle: { color: C.grid, type: 'dashed' } }
+        },
+        series: [
+          {
+            name: '已占用卡数', type: 'bar', stack: 'total',
+            barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
+            itemStyle: { color: C.series3 },
+            data: d.pc,
+            markLine: {
+              silent: true, symbol: 'none',
+              lineStyle: { color: C.label, type: 'dashed', width: 1 },
+              label: {
+                position: 'insideEndTop', formatter: '在册 100%',
+                color: C.label, fontSize: 10,
+                backgroundColor: 'rgba(255,255,255,0.92)', padding: [2, 4], borderRadius: 2
+              },
+              data: [{ yAxis: 100 }]
+            }
+          },
+          {
+            name: '排队申请卡数', type: 'bar', stack: 'total',
+            barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
+            itemStyle: { color: C.warning },
+            data: d.pq
+          }
+        ]
+      };
+    }
+
+    /* 手动粒度只在同一「日期 + 时段」内有效：签名变化即回落到自动规则 */
+    function syncRunnerGran(st) {
+      var sig = st.day + '|' + st.start + '|' + st.end;
+      if (sig !== runnerGranSig) {
+        runnerGranSig = sig;
+        runnerGranSel = null;
+      }
+      var cur = runnerGranFor(st.span);
+      var box = document.getElementById('runner-gran');
+      if (!box) { return; }
+      var btns = box.querySelectorAll('button'), i;
+      for (i = 0; i < btns.length; i++) {
+        var on = btns[i].getAttribute('data-gran') === cur;
+        btns[i].classList.toggle('is-active', on);
+        btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+
+    function renderRunner(st) {
+      var day = days[st.day];
+      syncRunnerGran(st);
+      runnerEnsureSel(st);
+      var sc = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
+      var span = (st.span >= HOURS)
+        ? '全天'
+        : (hourText(st.start) + '–' + hourText(st.end));
+      setText('range-runner', day + ' ' + span + ' · ' + sc.gran);
+      setText('runner-scope-label', runnerModelSel || '—');
+      ensureRunnerCharts();
+      if (runnerCharts.series) { runnerCharts.series.setOption(runnerSeriesOption(st), true); }
+      runnerApplyView(st);
+    }
+
+    /* 表格点击：资源类型行 → 切换上方时序图的作用域；始终保留一条选中，点击已选行不取消。 */
+    (function wireRunner() {
+      function bindModelRows(id) {
+        var body = document.getElementById(id);
+        if (!body) { return; }
+        body.addEventListener('click', function (ev) {
+          var node = ev.target;
+          while (node && node !== body && !(node.getAttribute && node.getAttribute('data-model'))) {
+            node = node.parentNode;
+          }
+          if (!node || node === body) { return; }
+          var name = node.getAttribute('data-model');
+          if (name === runnerModelSel) { return; }   /* 已选中，点击不取消 */
+          runnerModelSel = name;
+          runnerSelUser = true;
+          renderRunner(windowState());
+        });
+      }
+      bindModelRows('runner-table-body');
+    })();
+
+    /* 粒度切换：5 / 15 / 30 分钟。切换后桶下标失效，顺手收起下钻明细 */
+    (function wireRunnerGran() {
+      var box = document.getElementById('runner-gran');
+      if (!box) { return; }
+      box.addEventListener('click', function (ev) {
+        var node = ev.target;
+        while (node && node !== box && !(node.getAttribute && node.getAttribute('data-gran'))) {
+          node = node.parentNode;
+        }
+        if (!node || node === box) { return; }
+        var g = node.getAttribute('data-gran');
+        var st = windowState();
+        if (g === runnerGranFor(st.span)) { return; }
+        runnerGranSel = g;
+        runnerDrill = null;
+        renderRunner(st);
+      });
+    })();
+
+    /* 时段任务明细筛选：社区下拉 + 仓库/任务名搜索 */
+    (function wireDrillFilters() {
+      var sel = document.getElementById('runner-drill-project');
+      var inp = document.getElementById('runner-drill-search');
+      if (sel) {
+        sel.addEventListener('change', function () {
+          runnerDrillProject = sel.value;
+          renderRunnerDrill(windowState());
+        });
+      }
+      if (inp) {
+        inp.addEventListener('input', function () {
+          runnerDrillQuery = inp.value;
+          renderRunnerDrill(windowState());
+        });
+      }
+    })();
+
+    /* 时刻任务明细：点击行展开 / 收起该任务的单实例明细（事件委托，重绘后无需重新绑定）
+     * 手风琴：同一时刻最多展开一个，点开另一个时自动收起当前。 */
+    (function wireDrillExpand() {
+      var body = document.getElementById('runner-drill-body');
+      if (!body) { return; }
+      body.addEventListener('click', function (ev) {
+        var tr = ev.target;
+        while (tr && tr !== body && !(tr.getAttribute && tr.getAttribute('data-task'))) {
+          tr = tr.parentNode;
+        }
+        if (!tr || tr === body) { return; }
+        var id = tr.getAttribute('data-task');
+        if (runnerDrillOpen[id]) {
+          /* 再点同一个：收起 */
+          runnerDrillOpen = {};
+        } else {
+          /* 点另一个：先全部收起，再只展开这一个 */
+          runnerDrillOpen = {};
+          runnerDrillOpen[id] = 1;
+        }
+        renderRunnerDrill(windowState());
+      });
+    })();
+
+    /* 表头排序：汇总表默认按资源类型名升序，明细表默认按运行+排队实例数降序 */
+    bindSort('runner-table', function (k) {
+      if (k === runnerSortKey) {
+        runnerSortDir = runnerSortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        runnerSortKey = k;
+        runnerSortDir = 'desc';
+      }
+      renderRunnerTable(windowState());
+    });
+    bindSort('runner-drill-table', function (k) {
+      if (k === drillSortKey) {
+        drillSortDir = drillSortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        drillSortKey = k;
+        drillSortDir = 'desc';
+      }
+      renderRunnerDrill(windowState());
+    });
+
+    /* Tab 切换：资源运营 / Runner 排队 */
+    function setTab(name) {
+      var tabs = document.querySelectorAll('#global-tabs .tab'), i;
+      for (i = 0; i < tabs.length; i++) {
+        var on = tabs[i].getAttribute('data-tab') === name;
+        tabs[i].classList.toggle('is-active', on);
+        tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      }
+      var panels = document.querySelectorAll('.tabpanel');
+      for (i = 0; i < panels.length; i++) {
+        panels[i].hidden = panels[i].getAttribute('data-panel') !== name;
+      }
+      /* 资源运营页固定全天口径，隐藏时段选择器；Runner 排队页仍保留时段筛选 */
+      var hourField = document.querySelector('.slot-field--hours');
+      if (hourField) { hourField.hidden = (name === 'resource'); }
+      /* 速查表只在资源运营页展示 */
+      var refTables = document.getElementById('ref-tables');
+      if (refTables) { refTables.hidden = (name === 'queue'); }
+      if (name === 'queue') {
+        paintHours();
+        renderRunner(windowState());
+        if (runnerCharts.series) { runnerCharts.series.resize(); }
+      } else {
+        /* 回到资源页：口径从时段切回全天，整页重算后再让所有图重算尺寸 */
+        applyAll(windowState());
+        instances.forEach(function (chart) {
+          if (!chart.isDisposed()) { chart.resize(); }
+        });
+      }
+    }
+
+    (function wireTabs() {
+      var bar = document.getElementById('global-tabs');
+      if (!bar) { return; }
+      bar.addEventListener('click', function (ev) {
+        var node = ev.target;
+        while (node && node !== bar && !(node.getAttribute && node.getAttribute('data-tab'))) {
+          node = node.parentNode;
+        }
+        if (!node || node === bar) { return; }
+        setTab(node.getAttribute('data-tab'));
+      });
+    })();
+
+    /* 默认落在资源运营页：时段选择器直接隐藏，数据按全天口径 */
+    (function initHourField() {
+      var field = document.querySelector('.slot-field--hours');
+      if (field) { field.hidden = activeTab() === 'resource'; }
+    })();
+
+    /* ---------- 各类型资源峰值时段（整点小时，按天） ----------
+     * 口径与 tools/export_npu_peak.py 一致：
+     *   整体峰值 = 该机型全部社区合计占用 ÷ 该机型在册总卡数 ≥ 70%
+     *   单一产品峰值 = 任一社区占用 ÷ 该机型在册总卡数 ≥ 50%
+     * 逐整点判定，相邻达标小时合并成区间；时长按命中小时数计。 */
+    var PEAK_OVERALL = 0.7;
+    var PEAK_SINGLE = 0.5;
+    var peakOpen = {};
+    var peakDayInit = '';
+
+    function peakSegs(arr, th) {
+      var out = [], i = 0;
+      while (i < 24) {
+        if (!(arr[i] >= th)) { i++; continue; }
+        var j = i, mn = arr[i];
+        while (j < 24 && arr[j] >= th) {
+          if (arr[j] < mn) { mn = arr[j]; }
+          j++;
+        }
+        out.push({ a: i, b: j, min: mn });
+        i = j;
+      }
+      return out;
+    }
+
+    function peakH(h) {
+      return (h < 10 ? '0' : '') + h + ':00';
+    }
+
+    /* 归档里 clusters[].models[] 带「机型×小时」占用与「机型×社区×小时」占用，
+       跨集群同型号相加；分母取该型号在册卡数之和（含未分配卡）。 */
+    function peakRowsOf(dayLabel) {
+      var a = archiveOf(dayLabel);
+      if (!a) { return []; }
+      var by = {};
+      (a.clusters || []).forEach(function (c) {
+        (c.models || []).forEach(function (m) {
+          if (!m.name) { return; }
+          var r = by[m.name] || (by[m.name] = { cards: 0, by: [], orgs: {} });
+          r.cards += m.cards || 0;
+          var mb = m.by_hour || [];
+          for (var h = 0; h < 24; h++) { r.by[h] = (r.by[h] || 0) + (mb[h] || 0); }
+          (m.orgs || []).forEach(function (o) {
+            var nm = o.name || UNASSIGNED_NAME;
+            var arr = r.orgs[nm] || (r.orgs[nm] = []);
+            var ob = o.by_hour || [];
+            for (var k = 0; k < 24; k++) { arr[k] = (arr[k] || 0) + (ob[k] || 0); }
+          });
+        });
+      });
+      var rows = [];
+      Object.keys(by).forEach(function (name) {
+        var r = by[name];
+        if (!(r.cards > 0)) { return; }
+        var ratio = [];
+        for (var h = 0; h < 24; h++) { ratio[h] = (r.by[h] || 0) / r.cards; }
+        var ovSegs = peakSegs(ratio, PEAK_OVERALL);
+        var ovHours = 0;
+        ovSegs.forEach(function (s) { ovHours += s.b - s.a; });
+
+        var orgs = [], union = [];
+        for (var u = 0; u < 24; u++) { union[u] = 0; }
+        Object.keys(r.orgs).forEach(function (on) {
+          var arr = r.orgs[on], rs = [];
+          for (var k = 0; k < 24; k++) { rs[k] = (arr[k] || 0) / r.cards; }
+          var segs = peakSegs(rs, PEAK_SINGLE);
+          var hrs = 0;
+          segs.forEach(function (s) {
+            hrs += s.b - s.a;
+            for (var t = s.a; t < s.b; t++) { union[t] = 1; }
+          });
+          if (hrs > 0) { orgs.push({ name: on, hours: hrs, segs: segs }); }
+        });
+        orgs.sort(function (x, y) { return y.hours - x.hours || x.name.localeCompare(y.name); });
+        var singleHours = union.reduce(function (s, v) { return s + v; }, 0);
+
+        rows.push({ name: name, overall: ovSegs, overallHours: ovHours,
+                    singleHours: singleHours, orgs: orgs });
+      });
+      rows.sort(function (x, y) {
+        return (y.overallHours - x.overallHours) || (y.singleHours - x.singleHours) ||
+          x.name.localeCompare(y.name);
+      });
+      return rows;
+    }
+
+    function peakChips(segs) {
+      return '<div class="peak-chips">' + segs.map(function (s) {
+        return '<span class="peak-chip"><b>' + peakH(s.a) + '–' + peakH(s.b) + '</b>' +
+          '<span>' + Math.round(s.min * 100) + '%</span></span>';
+      }).join('') + '</div>';
+    }
+
+    function renderPeakHours(st) {
+      var body = document.getElementById('peak-body');
+      if (!body) { return; }
+      var rows = peakRowsOf(days[st.day]);
+      setText('range-peak-hours', days[st.day] + ' 全天');
+      if (peakDayInit !== st.day) {
+        peakDayInit = st.day;
+        peakOpen = {};
+        if (rows.length) { peakOpen[rows[0].name] = 1; }
+      }
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="4" class="peak-empty">当前日期没有归档数据</td></tr>';
+        return;
+      }
+      var barW = function (h) { return Math.max(0, Math.min(100, Math.round(h / 24 * 100))); };
+      body.innerHTML = rows.map(function (r) {
+        var open = !!peakOpen[r.name];
+        var ovTxt = r.overallHours > 0 ? r.overallHours.toFixed(1) + ' h' : '—';
+        var sgTxt = r.singleHours > 0 ? r.singleHours.toFixed(1) + ' h' : '—';
+        var head = '<tr class="peak-row' + (open ? ' is-open' : '') + '" data-model="' + esc(r.name) + '">' +
+          '<td class="peak-mdl">' + esc(r.name) + '</td>' +
+          '<td class="num"><span class="peak-val' + (r.overallHours ? '' : ' is-zero') + '">' + ovTxt + '</span>' +
+            '<div class="peak-bar"><i style="width:' + barW(r.overallHours) + '%"></i></div></td>' +
+          '<td class="num"><span class="peak-val' + (r.singleHours ? '' : ' is-zero') + '">' + sgTxt + '</span>' +
+            '<div class="peak-bar peak-bar--single"><i style="width:' + barW(r.singleHours) + '%"></i></div></td>' +
+          '<td><span class="peak-chev">▸</span></td></tr>';
+        var ovBody = r.overall.length ? peakChips(r.overall)
+          : '<div class="peak-chips"><span class="peak-chip"><span>当天没有小时达到 70%</span></span></div>';
+        var orgBody = r.orgs.length ? r.orgs.map(function (o) {
+          return '<div class="peak-grp"><div class="peak-grp__h">' +
+            '<span class="peak-grp__n">' + esc(o.name) + '</span>' +
+            '<span class="peak-grp__s">' + o.hours.toFixed(1) + ' h</span></div>' +
+            peakChips(o.segs) + '</div>';
+        }).join('') : '<div class="peak-chips"><span class="peak-chip"><span>当天没有社区达到 50%</span></span></div>';
+        var detail = '<tr class="peak-detail"><td colspan="4"><div class="peak-detail__inner">' +
+          '<div><div class="peak-detail__h">整体峰值时段 · 占用 ≥ 70%</div>' + ovBody + '</div>' +
+          '<div><div class="peak-detail__h">单一产品峰值时段 · 单一社区 ≥ 50%</div>' + orgBody + '</div>' +
+          '</div></td></tr>';
+        return head + detail;
+      }).join('');
+    }
+
+    /* 峰值表：点击行展开 / 收起明细（事件委托，避免每次重绘重复绑定） */
+    (function wirePeakToggle() {
+      var tbl = document.getElementById('peak-table');
+      if (!tbl || !tbl.addEventListener) { return; }
+      tbl.addEventListener('click', function (ev) {
+        var node = ev.target;
+        while (node && node !== tbl && !(node.getAttribute && node.getAttribute('data-model'))) {
+          node = node.parentNode;
+        }
+        if (!node || node === tbl) { return; }
+        var name = node.getAttribute('data-model');
+        peakOpen[name] = peakOpen[name] ? 0 : 1;
+        renderPeakHours(windowState());
+      });
+    })();
+
+    /* 顶部筛选的唯一分发点：四张汇总图 + 页面文案，一次全部重算 */
+    function applyAll(st) {
+      mounted.forEach(function (m) {
+        m.chart.setOption(m.build(st), true);
+      });
+      updateCopy(st);
+      renderModelHourTable(st);
+      renderDetail(st);
+      renderPeakHours(st);
+      /* Runner tab 可见时才重绘（隐藏容器尺寸为 0，重绘会画成空图） */
+      if (queueVisible()) { renderRunner(st); }
+    }
+
+    /* 部分浏览器选日期会同时触发 change 与 input，用状态指纹去重，避免重复重绘 */
+    var lastKey = '';
+    var lastDay = curDayIdx();
+
+    function onChange() {
+      var day = pickDay();          /* 顺手把越界的控件值收回最新一天 */
+      var reset = day !== lastDay;  /* 切换日期：默认选中该天「全部可选时段」 */
+      lastDay = day;
+      syncHours(reset);
+      var st = windowState();
+      var key = st.day + '|' + st.start + '|' + st.end;
+      if (key === lastKey) { return; }
+      lastKey = key;
+      applyAll(st);
+    }
+
+    if (dateEl && dateEl.addEventListener) {
+      dateEl.addEventListener('change', onChange);
+      dateEl.addEventListener('input', onChange);
+    }
+
+    /* 资源类型下拉：选项由归档机型动态生成，默认选中第一个具体机型（跳过「全部」）；切换即整页重算 */
+    (function wireCapPick() {
+      var sel = document.getElementById('cap5min-model');
+      if (!sel) { return; }
+      CAP_MODELS.forEach(function (n) {
+        var o = document.createElement('option');
+        o.value = n;
+        o.textContent = n;
+        sel.appendChild(o);
+      });
+      cap5minPick = CAP_MODELS[0] || '全部';
+      sel.value = cap5minPick;
+      sel.addEventListener('change', function () {
+        cap5minPick = sel.value;
+        applyAll(windowState());
+      });
+    })();
+
+    /* 资源池筛选：选项取所有归档日的并集；选中后整页重算，表格只展示该池的机型 */
+    (function wireMhPool() {
+      var sel = document.getElementById('mh-pool');
+      if (!sel) { return; }
+      var seen = {};
+      days.forEach(function (d) {
+        clustersOf(d).forEach(function (c) {
+          if (seen[c.name]) { return; }
+          seen[c.name] = 1;
+          var o = document.createElement('option');
+          o.value = c.name;
+          o.textContent = c.name;
+          sel.appendChild(o);
+        });
+      });
+      if (mhPool && !seen[mhPool]) { mhPool = ''; }
+      sel.value = mhPool;
+      sel.addEventListener('change', function () {
+        mhPool = sel.value;
+        applyAll(windowState());
+      });
+    })();
+
+    applyAll(windowState());
+  })();
+
+  /* ---------- 速查表：项目 ↔ 仓库 / 资源池资源清单 ----------
+   * 项目映射按所选日期取归档里的 repo_map：只收录当天有 pod 记录的仓库，
+   * 社区归属沿用 config/community_repos.json，未命中的仓回落 organization。
+   * 资源池清单取最新归档日的集群机型与在册卡数（与顶部日期筛选无关，属于静态参考）。 */
+  (function initRefTables() {
+    var REF = (typeof window !== 'undefined' && window.RESOURCE_REF) || {};
+    var official = REF.communityRepos || {};
+
+    var prjWrap = document.getElementById('ref-prj-wrap');
+    var prjCountEl = document.getElementById('ref-prj-count');
+    var repoCountEl = document.getElementById('ref-repo-count');
+    var selEl = document.getElementById('ref-prj-select');
+    var dateEl = document.getElementById('slot-date');
+    var prjRows = [];
+
+    /* 日期控件的值在另一个闭包里维护，这里只能自己读；越界时落到最新一天，
+       与主图 pickDay 的口径保持一致。 */
+    function currentDay() {
+      var v = dateEl && dateEl.value ? dateEl.value : '';
+      if (v && ARCHIVE[v]) { return v; }
+      return days.length ? days[days.length - 1] : '';
+    }
+
+    /* 项目映射按「天」取：归档里的 repo_map 与「项目卡时与占比」同源，
+       只收录当天有 NPU 卡时的仓库（各社区按卡时取前 6），
+       社区归属沿用 community_repos.json，撞不到映射的仓回落 organization。
+       老归档没有 repo_map 时退回静态映射兜底。 */
+    function dayMap(dayLabel) {
+      var a = archiveOf(dayLabel);
+      var rm = a && a.repo_map;
+      if (rm && Object.keys(rm).length) {
+        var out = {};
+        Object.keys(rm).forEach(function (k) { out[k] = (rm[k] || []).slice(); });
+        return out;
+      }
+      var map = {};
+      Object.keys(official).forEach(function (k) { map[k] = official[k].slice(); });
+      projectsOf(dayLabel).forEach(function (p) {
+        if (p.name === UNASSIGNED_NAME) { return; }
+        var arr = map[p.name] || (map[p.name] = []);
+        p.repos.forEach(function (r) {
+          if (arr.indexOf(r.name) < 0) { arr.push(r.name); }
+        });
+      });
+      return map;
+    }
+
+    function buildRows() {
+      var map = dayMap(currentDay());
+      prjRows = Object.keys(map).sort(function (a, b) {
+        return a.localeCompare(b);
+      }).map(function (name) {
+        return {
+          name: name,
+          repos: map[name].slice().sort(function (a, b) {
+            return a.toLowerCase().localeCompare(b.toLowerCase());
+          })
+        };
+      });
+      var seen = {};
+      prjRows.forEach(function (r) {
+        r.repos.forEach(function (x) { seen[x] = 1; });
+      });
+      if (prjCountEl) { prjCountEl.textContent = prjRows.length; }
+      if (repoCountEl) { repoCountEl.textContent = Object.keys(seen).length; }
+    }
+
+    function fillSelect() {
+      if (!selEl) { return; }
+      var keep = selEl.value;
+      selEl.innerHTML = '<option value="">全部项目</option>';
+      prjRows.forEach(function (r) {
+        var o = document.createElement('option');
+        o.value = r.name;
+        o.textContent = r.name;
+        selEl.appendChild(o);
+      });
+      var ok = prjRows.some(function (r) { return r.name === keep; });
+      selEl.value = ok ? keep : '';
+    }
+
+    function renderPrj() {
+      if (!prjWrap) { return; }
+      var pick = selEl ? selEl.value : '';
+      var rows = pick ? prjRows.filter(function (r) { return r.name === pick; }) : prjRows;
+      if (!rows.length) {
+        prjWrap.innerHTML = '<div class="ref-empty">当天没有仓库执行记录</div>';
+        return;
+      }
+      var html = '<table class="ref-table"><colgroup><col style="width:24%">' +
+        '<col style="width:12%"><col style="width:64%"></colgroup>' +
+        '<thead><tr><th>项目</th><th class="num">仓库数</th><th>仓库列表</th></tr></thead><tbody>';
+      rows.forEach(function (r) {
+        html += '<tr><td class="prj">' + esc(r.name) + '</td>' +
+          '<td class="num">' + r.repos.length + '</td><td>' +
+          r.repos.map(function (x) {
+            return '<span class="ref-repo">' + esc(x) + '</span>';
+          }).join('') + '</td></tr>';
+      });
+      html += '</tbody></table>';
+      prjWrap.innerHTML = html;
+    }
+
+    function refreshPrj() {
+      buildRows();
+      fillSelect();
+      renderPrj();
+    }
+
+    if (selEl) { selEl.addEventListener('change', renderPrj); }
+    /* 日期切换时速查表跟着换天：只展示所选日期有 pod 记录的仓库 */
+    if (dateEl) {
+      dateEl.addEventListener('change', refreshPrj);
+      dateEl.addEventListener('input', refreshPrj);
+    }
+    refreshPrj();
+
+    var poolWrap = document.getElementById('ref-pool-wrap');
+    var poolNote = document.getElementById('ref-pool-note');
+    var lastDay = days.length ? days[days.length - 1] : '';
+    var pools = (lastDay ? clustersOf(lastDay) : []).map(function (c) {
+      var models = c.models.slice().sort(function (a, b) { return b.cards - a.cards; });
+      return {
+        name: c.name,
+        models: models,
+        total: models.reduce(function (s, m) { return s + m.cards; }, 0)
+      };
+    }).sort(function (a, b) { return b.total - a.total; });
+
+    if (poolWrap) {
+      if (!pools.length) {
+        poolWrap.innerHTML = '<div class="ref-empty">当前没有可展示的资源池</div>';
+        return;
+      }
+      var modelCnt = 0;
+      var cardTotal = 0;
+      var ph = '<table class="ref-table"><colgroup><col style="width:26%">' +
+        '<col style="width:50%"><col style="width:24%"></colgroup>' +
+        '<thead><tr><th>资源池</th><th>机型</th><th class="num">在册卡数</th></tr></thead><tbody>';
+      pools.forEach(function (p) {
+        modelCnt += p.models.length;
+        cardTotal += p.total;
+        p.models.forEach(function (m, i) {
+          ph += '<tr>';
+          if (i === 0) {
+            ph += '<th class="ref-pool" rowspan="' + p.models.length + '">' +
+              esc(p.name) + '<span class="ref-pool__sum">' + fmt(p.total) + ' 卡</span></th>';
+          }
+          ph += '<td class="ref-model">' + esc(m.name) + '</td>' +
+            '<td class="num">' + fmt(m.cards) + '</td></tr>';
+        });
+      });
+      ph += '</tbody></table>';
+      poolWrap.innerHTML = ph;
+      if (poolNote) {
+        poolNote.textContent = '按最新归档日 ' + lastDay + ' 的在册卡数统计：共 ' +
+          pools.length + ' 个资源池 · ' + modelCnt + ' 项机型 · ' + fmt(cardTotal) + ' 卡。';
+      }
+    }
+  })();
+
+  /* ---------- 响应式 ---------- */
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      instances.forEach(function (chart) {
+        if (!chart.isDisposed()) {
+          chart.resize();
+        }
+      });
+    }, 160);
+  });
+})();

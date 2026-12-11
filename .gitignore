@@ -1,0 +1,34 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# ===== 本机私有凭据：绝不进仓库 =====
+config.local.json
+
+# ===== 原始归档：体积大（~860MB）、可重新采集，磁盘保留供复算，不入库 =====
+out/raw/
+
+# ===== 中间/可重生成产物：不入库 =====
+out/parts/
+out/work/
+out/logs/
+out/_backup/
+out/archive/
+intermediate/
+.trae-html-share-packages/
+*.zip
+
+# 运行期日志与导出中间表
+*.log
+out/_*.tsv
+out/_*.log
+
+# ===== 开发期一次性脚本（探针/冒烟/临时验证）：用完即删，不入库 =====
+probe_*
+tools/_*
+_tmp_*
+_diag_*
+_dump*
