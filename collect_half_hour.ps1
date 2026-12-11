@@ -9,6 +9,9 @@
 $ErrorActionPreference = 'Continue'
 Set-Location -LiteralPath $PSScriptRoot
 
+# 无人值守：禁止 git 因缺凭据而弹窗等待（凭据由 Git Credential Manager 托管）
+$env:GIT_TERMINAL_PROMPT = '0'
+
 # 半小时槽：北京时间 :00 / :30 对齐
 $env:SLOT_MINUTES = '30'
 
@@ -52,8 +55,13 @@ if ($dirty.Count -eq 0) {
       Write-Log '未配置 git remote，跳过 push（数据已本地提交）'
     } else {
       git push *>> $logPath
-      if ($LASTEXITCODE -ne 0) { git push -u origin HEAD *>> $logPath }
-      if ($LASTEXITCODE -eq 0) { Write-Log 'push ok' } else { Write-Log ('push 失败：退出码=' + $LASTEXITCODE) }
+      if ($LASTEXITCODE -ne 0) {
+        # 远端有新提交（非快进）时先同步再重推一次
+        Write-Log 'push 未成功，尝试 git pull --rebase 后重推'
+        git pull --rebase --autostash *>> $logPath
+        git push *>> $logPath
+      }
+      if ($LASTEXITCODE -eq 0) { Write-Log 'push ok' } else { Write-Log ('push 失败：退出码=' + $LASTEXITCODE + '（多为凭据失效，检查 Git Credential Manager）') }
     }
   }
 }
