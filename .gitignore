@@ -26,6 +26,12 @@ intermediate/
 out/_*.tsv
 out/_*.log
 
+# ===== Excel 导出链路已废弃：xlsx 单表 104 万行上限易爆表，一律不入库 =====
+*.xlsx
+*.xls
+*.xlsm
+out/export/
+
 # ===== 开发期一次性脚本（探针/冒烟/临时验证）：用完即删，不入库 =====
 probe_*
 tools/_*
