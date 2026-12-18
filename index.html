@@ -977,6 +977,8 @@
     /* 时刻下钻两张表（卡分布明细在上、时刻任务明细在下）同属 #runner-drill-section */
     #runner-drill-section > .table-panel + .table-panel { margin-top: var(--space-4); }
     #runner-card-table tbody tr { cursor: default; }
+    /* 卡分布明细的数字列（卡数 / 占用卡数 / 剩余卡数）不折行，避免千分位被拆开 */
+    #runner-card-table th.num, #runner-card-table td.num { white-space: nowrap; word-break: normal; }
     .qtable td.num, .qtable th.num { text-align: right; font-variant-numeric: tabular-nums; }
     .qtable tbody tr:hover { background: var(--page-brand-soft); }
     .qtable tbody tr { cursor: pointer; }
@@ -1381,11 +1383,11 @@
           </div>
         </section>
 
-        <!-- 时段任务明细：独立分区，默认收起在页面最底部，点上方时序图的柱子才展开；
-             与顶部「资源类型汇总」是两张独立的表。 -->
+        <!-- 时刻下钻：两张表同属一个分区，默认收起，点上方时序图柱子才展开；
+             与顶部「资源类型汇总」是独立的两张表。 -->
         <section class="section" id="runner-drill-section" hidden>
           <!-- 卡分布明细：与上方「运行 / 排队时序」柱子联动，展示该时刻所选资源类型在各资源池 /
-               节点上的在册卡数与占用卡数；节点级 5 分钟容量快照，Σ卡数＝下方「总卡数」列。 -->
+               节点上的在册卡数、占用卡数与剩余卡数；节点级 5 分钟容量快照，Σ卡数＝下方「总卡数」列。 -->
           <div class="table-panel" id="runner-card-panel">
             <figcaption>
               <div class="fig-split">
@@ -1398,10 +1400,11 @@
             <div class="q-scroll" id="runner-card-view">
               <table class="qtable" id="runner-card-table">
                 <colgroup>
-                  <col style="width:26%">
-                  <col style="width:30%">
                   <col style="width:22%">
-                  <col style="width:22%">
+                  <col style="width:28%">
+                  <col style="width:16%">
+                  <col style="width:17%">
+                  <col style="width:17%">
                 </colgroup>
                 <thead>
                   <tr>
@@ -1409,6 +1412,7 @@
                     <th>ip</th>
                     <th class="num">卡数</th>
                     <th class="num">占用卡数</th>
+                    <th class="num">剩余卡数</th>
                   </tr>
                 </thead>
                 <tbody id="runner-card-body"></tbody>

@@ -1995,6 +1995,45 @@
       return arr;
     }
 
+    /* 通用游程解码：还原成长度 n 的数组（末尾 0 游程在出包时已省略，靠初始化的 0 补齐） */
+    function decodeRle(flat, n) {
+      var arr = new Array(n), i;
+      for (i = 0; i < n; i++) { arr[i] = 0; }
+      if (!flat) { return arr; }
+      var idx = 0;
+      for (i = 0; i + 1 < flat.length; i += 2) {
+        var v = flat[i], c = flat[i + 1], t;
+        for (t = 0; t < c && idx < n; t++) { arr[idx++] = v; }
+      }
+      return arr;
+    }
+
+    /* capacity_5min 的数组按「帧」存储（times 是实际快照时刻，从 00:00 起每 5 分钟一帧，
+       当天还没采到的尾段没有帧），而时序图柱子是「5 分钟桶下标」；两者通常一一对应，
+       但中间缺帧或尾部未采时直接按桶号取会错位 / 取空。统一按时刻文案定位帧：
+         - 同一时刻 → 该帧；
+         - 中间缺帧 → 退回「不晚于该时刻的最近一帧」（与出包口径一致：按集群最近一帧前向填充）；
+         - 晚于最后一帧 → 当天尚未采到，返回 -1（不计入、不沿用最后一帧，避免把尾段高估）；
+         - 早于第一帧 → 返回 -1。 */
+    function cap5minFrameOf(s, bucket) {
+      if (!s || !s.times || !s.times.length) { return -1; }
+      var want = BUCKET_LABELS5[bucket];
+      if (want === undefined) { return -1; }
+      var lo = -1, loT = '', hiT = '';
+      for (var i = 0; i < s.times.length; i++) {
+        var t = s.times[i];
+        if (t === want) { return i; }
+        if (t < want) {
+          if (lo < 0 || t > loT) { lo = i; loT = t; }
+        } else if (hiT === '' || t < hiT) {
+          hiT = t;
+        }
+      }
+      /* 存在比 want 更晚的帧 ⇒ want 处在中间缺口，可前向沿用；否则 want 落在最后一帧之后 */
+      if (lo >= 0 && hiT === '') { return -1; }
+      return lo;
+    }
+
     /* 时序区间跟顶部「全局筛选 · 时段」走；粒度按区间跨度自动适配：
      *   <3h → 5 分钟，<12h → 15 分钟，其余 → 30 分钟。
      *   粒度 gran＝每根柱聚合几个 5 分钟桶（5 / 15 / 30 分钟 → 1 / 3 / 6）。 */
@@ -2047,10 +2086,13 @@
       sel.forEach(function (m) { denom += (reg[m.name] || 0); });
       /* 该时刻的具体在册卡数（容量快照）：掉卡会让它小于全天在册数。
          100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。 */
+      var capS = cap5minOf(days[st.day]);
       var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
       var cards5 = [];
       for (i = 0; i < BUCKETS5; i++) {
-        cards5.push(capCards ? (capCards[i] || 0) : denom);
+        if (!capCards) { cards5.push(denom); continue; }
+        var fi = cap5minFrameOf(capS, i);
+        cards5.push(fi >= 0 ? (capCards[fi] || 0) : 0);
       }
       var cfg = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
       var start = Math.max(0, Math.min(23, st.start)) * 12;
@@ -2253,13 +2295,15 @@
       if (b1 <= b0) { b1 = Math.min(BUCKETS5, b0 + 12); }
       var fullDay = (b0 === 0 && b1 === BUCKETS5);
       var hours = (b1 - b0) / 12;
+      var s5 = cap5minOf(day);
       var rows = models.map(function (m) {
         var cards5 = cap5minCardsOf(day, m.name);
         var regMin = 0, regMax = 0, cap = 0, b;
         if (cards5) {
           var lo = Infinity, hi = -Infinity;
           for (b = b0; b < b1; b++) {
-            var v = cards5[b] || 0;
+            var fi = cap5minFrameOf(s5, b);
+            var v = fi >= 0 ? (cards5[fi] || 0) : 0;
             cap += v;
             /* 偶发 0 值多为采集毛刺（前后仍是满卡），不参与区间下限，避免把区间显示成 0~N */
             if (v > 0) {
@@ -2429,8 +2473,11 @@
       var d = runnerDrillRange(st);
       var reg = runnerRegCards(st)[runnerModelSel] || 0;
       /* 该时刻的在册总卡数（容量快照）：掉卡会让它小于全天在册数；无快照时回落到全天值 */
+      var capS = cap5minOf(days[st.day]);
       var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
-      var totalCards = (capCards && capCards[d.b0] > 0) ? capCards[d.b0] : reg;
+      var capIdx = cap5minFrameOf(capS, d.b0);
+      var totalCards = (capCards && capIdx >= 0 && capCards[capIdx] > 0)
+        ? capCards[capIdx] : reg;
       function cardTxt(v) {
         if (!(v > 0)) { return '—'; }
         return fmt(v) + (reg > 0 ? ' (' + (Math.round(v / reg * 1000) / 10) + '%)' : '');
@@ -2559,13 +2606,84 @@
       syncSortHeaders('runner-drill-table', drillSortKey, drillSortDir);
     }
 
+    /* IP 排序：按四段数值比较（192.168.0.9 排在 192.168.0.10 前面），解析不了退回字符串比较 */
+    function ipCmp(a, b) {
+      var pa = String(a).split('.'), pb = String(b).split('.');
+      for (var i = 0; i < 4; i++) {
+        var x = parseInt(pa[i], 10), y = parseInt(pb[i], 10);
+        if (isNaN(x) || isNaN(y)) { break; }
+        if (x !== y) { return x - y; }
+      }
+      return String(a).localeCompare(String(b));
+    }
+
+    /* 卡分布明细：与上方「运行 / 排队时序」柱子联动，展示该时刻「所选资源类型」在各资源池 /
+     * 节点上的在册卡数、占用卡数与剩余卡数（剩余 = 卡数 - 占用卡数，不足按 0 记）。
+     * 数据源＝day 包 capacity_5min.nodes：[资源池, ip, 机型, 卡数RLE, 占用卡数RLE]，
+     * 游程长度＝times.length；按「时刻文案」定位帧，与下方「时刻任务明细」的「总卡数」同源同帧，
+     * 因此本表 Σ卡数 与下方「总卡数」列一致。 */
+    function renderRunnerCard(st) {
+      var body = document.getElementById('runner-card-body');
+      if (!body) { return; }
+      var d = runnerDrillRange(st);
+      var at = BUCKET_LABELS5[d.b0];
+      var model = runnerModelSel;
+      var s = cap5minOf(days[st.day]);
+      var view = document.getElementById('runner-card-view');
+      var keepTop = view ? view.scrollTop : 0;
+      function say(html, crumb) {
+        body.innerHTML = '<tr><td colspan="5">' + html + '</td></tr>';
+        if (view) { view.scrollTop = 0; }
+        setText('runner-card-crumb', crumb);
+      }
+      if (!model) { say('未选择资源类型', '时刻 ' + at); return; }
+      if (!s || !s.nodes || !s.nodes.length) {
+        say('当天没有节点级容量快照', '时刻 ' + at + ' · ' + model + ' · 暂无节点快照');
+        return;
+      }
+      var fi = cap5minFrameOf(s, d.b0);
+      if (fi < 0) {
+        say('该时刻没有容量快照', '时刻 ' + at + ' · ' + model + ' · 暂无快照');
+        return;
+      }
+      var n = s.times.length;
+      var rows = [], totC = 0, totU = 0;
+      for (var i = 0; i < s.nodes.length; i++) {
+        var nd = s.nodes[i];
+        if (nd[2] !== model) { continue; }
+        var cs = decodeRle(nd[3], n), us = decodeRle(nd[4], n);
+        var c = cs[fi] || 0, u = us[fi] || 0;
+        if (!(c > 0) && !(u > 0)) { continue; }
+        rows.push({ cl: nd[0], ip: nd[1], c: c, u: u, free: Math.max(0, c - u) });
+        totC += c;
+        totU += u;
+      }
+      rows.sort(function (a, b) {
+        return String(a.cl).localeCompare(String(b.cl)) || ipCmp(a.ip, b.ip);
+      });
+      body.innerHTML = rows.map(function (x) {
+        return '<tr>' +
+          '<td>' + esc(x.cl) + '</td>' +
+          '<td>' + esc(x.ip) + '</td>' +
+          '<td class="num">' + fmt(x.c) + '</td>' +
+          '<td class="num">' + fmt(x.u) + '</td>' +
+          '<td class="num">' + fmt(x.free) + '</td>' +
+          '</tr>';
+      }).join('') || ('<tr><td colspan="5">该时刻没有「' + esc(model) + '」的节点快照</td></tr>');
+      if (view) { view.scrollTop = keepTop; }
+      var snap = (s.times[fi] === at) ? '' : '（快照 ' + s.times[fi] + '）';
+      setText('runner-card-crumb', '时刻 ' + at + snap + ' · ' + model + ' · ' +
+        rows.length + ' 个节点 · 卡数 ' + fmt(totC) + ' · 占用 ' + fmt(totU) +
+        ' · 剩余 ' + fmt(Math.max(0, totC - totU)));
+    }
+
     /* 顶部「资源类型汇总」常驻；底部「时刻任务明细」默认收起，点时序图柱子才展开。 */
     function runnerApplyView(st) {
       var on = !!runnerDrill;
       var sec = document.getElementById('runner-drill-section');
       if (sec) { sec.hidden = !on; }
       renderRunnerTable(st);
-      if (on) { renderRunnerDrill(st); }
+      if (on) { renderRunnerCard(st); renderRunnerDrill(st); }
     }
 
     function ensureRunnerCharts() {
