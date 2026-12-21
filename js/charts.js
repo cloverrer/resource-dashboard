@@ -3360,15 +3360,16 @@
       return rows;
     }
 
-    /* 导出弹窗：先选周期（period），再点「导出」；周期以页面所选日期为截止日往前取 */
+    /* 导出弹窗：选开始/结束日期（start/end），再点「导出」 */
     (function wirePeakExport() {
       var btn = document.getElementById('peak-export-open');
       var modal = document.getElementById('peak-export-modal');
-      var periodEl = document.getElementById('peak-export-period');
+      var startEl = document.getElementById('peak-export-start');
+      var endEl = document.getElementById('peak-export-end');
       var rangeEl = document.getElementById('peak-export-range');
       var goBtn = document.getElementById('peak-export-go');
       var statusEl = document.getElementById('peak-export-status');
-      if (!btn || !modal || !periodEl || !goBtn) { return; }
+      if (!btn || !modal || !startEl || !endEl || !goBtn) { return; }
 
       var busy = false;
 
@@ -3376,42 +3377,61 @@
         if (statusEl) { statusEl.textContent = text || ''; }
       }
 
-      function chosenDays() {
-        if (!days.length) { return []; }
-        var idx = curDayIdx();
-        if (idx < 0) { idx = days.length - 1; }
-        var period = periodEl.value || 'day';
-        if (period === 'day') { return [days[idx]]; }
-        var startIdx = 0;
-        if (period !== 'all') {
-          var n = parseInt(period, 10);
-          if (!(n > 0)) { n = 1; }
-          startIdx = Math.max(0, idx - n + 1);
+      function setRangeText(text, isErr) {
+        if (!rangeEl) { return; }
+        rangeEl.textContent = text;
+        if (isErr) { rangeEl.classList.add('is-error'); } else { rangeEl.classList.remove('is-error'); }
+      }
+
+      /* 校验起止日期，返回 { list: 区间内的可用归档日, error } */
+      function resolveRange() {
+        if (!days.length) { return { list: [], error: '没有可用的归档日期' }; }
+        var s = startEl.value || '';
+        var e = endEl.value || '';
+        if (!s || !e) { return { list: [], error: '请选择开始日期和结束日期' }; }
+        if (s > e) { return { list: [], error: '开始日期不能晚于结束日期' }; }
+        var list = [];
+        for (var i = 0; i < days.length; i++) {
+          if (days[i] >= s && days[i] <= e) { list.push(days[i]); }
         }
-        return days.slice(startIdx, idx + 1);
+        if (!list.length) {
+          return {
+            list: [],
+            error: '所选区间内没有归档数据（可用范围 ' + days[0] + ' ~ ' + days[days.length - 1] + '）'
+          };
+        }
+        return { list: list, error: '' };
       }
 
       function updateRange() {
-        if (!rangeEl) { return; }
-        var list = chosenDays();
-        if (!list.length) {
-          rangeEl.textContent = '没有可用的归档日期';
-          return;
+        var info = resolveRange();
+        if (info.error) {
+          setRangeText(info.error, true);
+        } else {
+          var first = info.list[0];
+          var last = info.list[info.list.length - 1];
+          var txt = first + ' ~ ' + last + ' · 共 ' + info.list.length + ' 天';
+          if (first !== startEl.value || last !== endEl.value) {
+            txt = '所选 ' + startEl.value + ' ~ ' + endEl.value + '，其中可用归档 ' + first + ' ~ ' +
+              last + ' · 共 ' + info.list.length + ' 天';
+          }
+          setRangeText(txt, false);
         }
-        var period = periodEl.value || 'day';
-        var want = period === 'all' ? 0 : (period === 'day' ? 1 : parseInt(period, 10));
-        var txt = list[0] + ' ~ ' + list[list.length - 1] + ' · 共 ' + list.length + ' 天';
-        if (want && list.length < want) {
-          txt += '（往前仅有 ' + list.length + ' 个可用日）';
-        }
-        if (period !== 'day') {
-          txt += ' · 以所选日期 ' + days[curDayIdx()] + ' 为截止';
-        }
-        rangeEl.textContent = txt;
+        goBtn.disabled = busy || !!info.error;
+        return info;
       }
 
       function openModal() {
-        periodEl.value = 'day';
+        var idx = days.length ? curDayIdx() : -1;
+        var d = idx >= 0 ? days[idx] : '';
+        var lo = days.length ? days[0] : '';
+        var hi = days.length ? days[days.length - 1] : '';
+        startEl.min = lo;
+        startEl.max = hi;
+        endEl.min = lo;
+        endEl.max = hi;
+        startEl.value = d;
+        endEl.value = d;
         setStatus('');
         updateRange();
         modal.hidden = false;
@@ -3426,8 +3446,9 @@
 
       function setBusy(b) {
         busy = b;
-        goBtn.disabled = b;
-        periodEl.disabled = b;
+        goBtn.disabled = b || !!resolveRange().error;
+        startEl.disabled = b;
+        endEl.disabled = b;
         goBtn.textContent = b ? '导出中…' : '导出';
       }
 
@@ -3450,11 +3471,9 @@
 
       function doExport() {
         if (busy) { return; }
-        var list = chosenDays();
-        if (!list.length) {
-          setStatus('没有可导出的归档日期');
-          return;
-        }
+        var info = updateRange();
+        if (info.error) { return; }
+        var list = info.list;
         if (!window.XlsxPeak || typeof window.XlsxPeak.build !== 'function') {
           setStatus('导出组件未加载，请刷新页面后重试');
           return;
@@ -3484,7 +3503,7 @@
               if (doc) { loaded.push([label, doc]); }
             });
             if (!loaded.length) {
-              setStatus('所选周期数据读取失败，请稍后重试');
+              setStatus('所选日期区间数据读取失败，请稍后重试');
               return;
             }
             var rows = [];
@@ -3495,7 +3514,7 @@
               return peakExpCmpStr(x.date, y.date) || peakExpCmpStr(x.model, y.model);
             });
             if (!rows.length) {
-              setStatus('所选周期没有可导出的机型（需存在单一产品 ≥ ' + PEAKEXP.single + '% 的时段）');
+              setStatus('所选日期区间没有可导出的机型（需存在单一产品 ≥ ' + PEAKEXP.single + '% 的时段）');
               return;
             }
             var start = loaded[0][0], end = loaded[loaded.length - 1][0];
@@ -3517,6 +3536,12 @@
         next();
       }
 
+      function onRangeInput() {
+        if (busy) { return; }
+        setStatus('');
+        updateRange();
+      }
+
       btn.addEventListener('click', openModal);
       modal.addEventListener('click', function (ev) {
         var t = ev.target;
@@ -3525,11 +3550,10 @@
       document.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape' && !modal.hidden) { closeModal(); }
       });
-      periodEl.addEventListener('change', function () {
-        if (busy) { return; }
-        setStatus('');
-        updateRange();
-      });
+      startEl.addEventListener('change', onRangeInput);
+      endEl.addEventListener('change', onRangeInput);
+      startEl.addEventListener('input', onRangeInput);
+      endEl.addEventListener('input', onRangeInput);
       goBtn.addEventListener('click', doExport);
     })();
 

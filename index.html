@@ -1079,7 +1079,7 @@
     .peak-grp__s { font-family: var(--font-mono); font-weight: 600; color: var(--page-brand); }
     .peak-note { margin: 10px 2px 0; font-size: 11.5px; line-height: 1.7; color: var(--page-text-muted); }
     .peak-empty { text-align: center; color: var(--page-text-muted); padding: 18px 0 !important; }
-    /* 峰值时段 Excel 导出：入口按钮 + 周期选择弹窗 */
+    /* 峰值时段 Excel 导出：入口按钮 + 起止日期选择弹窗 */
     .peak-export-open {
       font-family: var(--font-sans);
       font-size: 12px;
@@ -1101,10 +1101,12 @@
       overflow: visible;
     }
     .peak-export-form { display: flex; flex-direction: column; gap: 14px; }
-    .peak-export-field { display: flex; align-items: center; gap: 10px; }
+    .peak-export-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .peak-export-field > span { font-size: 12.5px; font-weight: 600; color: var(--page-text-secondary); white-space: nowrap; }
-    .peak-export-field .slot-select { min-width: 150px; height: 32px; font-size: 12.5px; }
+    .peak-export-field .peak-export-sep { font-weight: 400; font-size: 12px; color: var(--page-text-muted); }
+    .peak-export-field .slot-input { width: 142px; height: 32px; padding: 0 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
     .peak-export-range { font-size: 12px; color: var(--page-text-muted); font-variant-numeric: tabular-nums; }
+    .peak-export-range.is-error { color: #C0392B; }
     .peak-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
     .peak-export-go {
       font-family: var(--font-sans);
@@ -1567,7 +1569,7 @@
     </div>
   </div>
 
-  <!-- 峰值时段导出弹窗：先选导出周期（period），再点「导出」生成 Excel -->
+  <!-- 峰值时段导出弹窗：先选开始/结束日期，再点「导出」生成 Excel -->
   <div class="mh-modal peak-export-modal" id="peak-export-modal" hidden>
     <div class="mh-modal__mask" data-peak-export-close="1"></div>
     <div class="mh-modal__card" role="dialog" aria-modal="true" aria-label="导出峰值时段 Excel">
@@ -1577,16 +1579,12 @@
         <div class="mh-m-sub">口径与既有导出模板一致：整体 ≥ 70%、单一产品 ≥ 50%、单产品最长连续 ≥ 50% / ≥ 70%；910C-800I / 800T 合并为 Ascend 910 C。</div>
       </div>
       <div class="peak-export-form">
-        <label class="peak-export-field">
-          <span>导出周期</span>
-          <select class="slot-select" id="peak-export-period">
-            <option value="day">当天</option>
-            <option value="7">最近 7 天</option>
-            <option value="14">最近 14 天</option>
-            <option value="30">最近 30 天</option>
-            <option value="all">全部可用日</option>
-          </select>
-        </label>
+        <div class="peak-export-field">
+          <span>导出日期</span>
+          <input class="slot-input" type="date" id="peak-export-start" aria-label="开始日期">
+          <span class="peak-export-sep">至</span>
+          <input class="slot-input" type="date" id="peak-export-end" aria-label="结束日期">
+        </div>
         <div class="peak-export-range" id="peak-export-range">—</div>
         <div class="peak-export-actions">
           <button type="button" class="hourbar__reset" data-peak-export-close="1">取消</button>
