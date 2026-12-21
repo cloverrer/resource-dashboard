@@ -1079,6 +1079,48 @@
     .peak-grp__s { font-family: var(--font-mono); font-weight: 600; color: var(--page-brand); }
     .peak-note { margin: 10px 2px 0; font-size: 11.5px; line-height: 1.7; color: var(--page-text-muted); }
     .peak-empty { text-align: center; color: var(--page-text-muted); padding: 18px 0 !important; }
+    /* 峰值时段 Excel 导出：入口按钮 + 周期选择弹窗 */
+    .peak-export-open {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--page-brand-text);
+      background: var(--page-brand-soft);
+      border: 1px solid var(--page-brand-soft-strong);
+      border-radius: var(--radius-pill);
+      padding: 6px 14px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .peak-export-open:hover { background: var(--page-brand-soft-strong); }
+    .peak-export-open:focus-visible { outline: 2px solid var(--page-brand-soft-strong); outline-offset: 2px; }
+    .peak-export-modal .mh-modal__card {
+      width: min(460px, calc(100vw - 48px));
+      height: auto;
+      padding: 22px 26px;
+      overflow: visible;
+    }
+    .peak-export-form { display: flex; flex-direction: column; gap: 14px; }
+    .peak-export-field { display: flex; align-items: center; gap: 10px; }
+    .peak-export-field > span { font-size: 12.5px; font-weight: 600; color: var(--page-text-secondary); white-space: nowrap; }
+    .peak-export-field .slot-select { min-width: 150px; height: 32px; font-size: 12.5px; }
+    .peak-export-range { font-size: 12px; color: var(--page-text-muted); font-variant-numeric: tabular-nums; }
+    .peak-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+    .peak-export-go {
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #fff;
+      background: var(--page-brand);
+      border: 1px solid var(--page-brand);
+      border-radius: var(--radius-pill);
+      padding: 6px 18px;
+      cursor: pointer;
+    }
+    .peak-export-go:hover { filter: brightness(1.06); }
+    .peak-export-go:disabled { opacity: .6; cursor: default; }
+    .peak-export-go:focus-visible { outline: 2px solid var(--page-brand-soft-strong); outline-offset: 2px; }
+    .peak-export-status { min-height: 16px; font-size: 12px; color: var(--page-text-secondary); }
 
     /* === Runner 资源类型表 / 面板内嵌表 === */
     .panel-scroll { max-height: 300px; overflow: auto; }
@@ -1298,6 +1340,7 @@
       <section class="section" id="peak-hours">
         <div class="section__head">
           <h2>各类型资源峰值时段</h2>
+          <button type="button" class="peak-export-open" id="peak-export-open">导出 Excel</button>
         </div>
         <div class="charts-grid">
           <figure class="panel">
@@ -1524,6 +1567,36 @@
     </div>
   </div>
 
+  <!-- 峰值时段导出弹窗：先选导出周期（period），再点「导出」生成 Excel -->
+  <div class="mh-modal peak-export-modal" id="peak-export-modal" hidden>
+    <div class="mh-modal__mask" data-peak-export-close="1"></div>
+    <div class="mh-modal__card" role="dialog" aria-modal="true" aria-label="导出峰值时段 Excel">
+      <button type="button" class="mh-modal__close" data-peak-export-close="1" aria-label="关闭">×</button>
+      <div class="mh-m-head">
+        <div class="mh-m-title">导出 Excel · 各类型资源峰值时段<span>按天 × NPU 机型</span></div>
+        <div class="mh-m-sub">口径与既有导出模板一致：整体 ≥ 70%、单一产品 ≥ 50%、单产品最长连续 ≥ 50% / ≥ 70%；910C-800I / 800T 合并为 Ascend 910 C。</div>
+      </div>
+      <div class="peak-export-form">
+        <label class="peak-export-field">
+          <span>导出周期</span>
+          <select class="slot-select" id="peak-export-period">
+            <option value="day">当天</option>
+            <option value="7">最近 7 天</option>
+            <option value="14">最近 14 天</option>
+            <option value="30">最近 30 天</option>
+            <option value="all">全部可用日</option>
+          </select>
+        </label>
+        <div class="peak-export-range" id="peak-export-range">—</div>
+        <div class="peak-export-actions">
+          <button type="button" class="hourbar__reset" data-peak-export-close="1">取消</button>
+          <button type="button" class="peak-export-go" id="peak-export-go">导出</button>
+        </div>
+        <div class="peak-export-status" id="peak-export-status"></div>
+      </div>
+    </div>
+  </div>
+
   <script src="./js/echarts.min.js"></script>
   <!-- 按天拆分的页面数据（out/html/data，由 emit_archive_js.py / tools/build_index.py 生成）：
        index.js 只装跨天索引（天数清单、社区并集、机型配色、各天覆盖小时等，几十 KB）；
@@ -1550,6 +1623,7 @@
   <!-- 速查表静态数据：由 tools/build_refdata.py 从 config/community_repos.json 生成 -->
   <script src="./js/refdata.js"></script>
   <script src="./js/gh_private.js"></script>
+  <script src="./js/xlsx-mini.js"></script>
   <script src="./js/charts.js"></script>
 </body>
 </html>

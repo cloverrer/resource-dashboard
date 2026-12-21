@@ -3144,6 +3144,395 @@
       });
     })();
 
+    /* ---------- 峰值时段导出 Excel ----------
+     * 样式与口径都对齐 tools/export_peak_hours.py：
+     *   · 数据源是日包 pools[]（不是页面表格的 clusters[]）
+     *   · 910C-800I / 910C-800T 合回 Ascend 910 C（卡数、逐小时卡时、同名产品相加）
+     *   · 整体峰值 ≥ 70%、单一产品峰值 ≥ 50%、单产品最长连续 ≥ 50% / ≥ 70%
+     *   · 括号内写段内峰值（max，页面表格写的是区间最低值）
+     *   · 只保留存在「单一产品 ≥ 50%」段的机型
+     * 生成器在 js/xlsx-mini.js（window.XlsxPeak），单元格样式与 openpyxl 产物一致。 */
+    var PEAKEXP = { overall: 70, single: 50, run: 70 };
+    var PEAKEXP_MERGE = { '910C-800I': 'Ascend 910 C', '910C-800T': 'Ascend 910 C' };
+
+    /* 字符串按码点比较，模拟 Python 的字符串排序（localeCompare 受运行环境影响） */
+    function peakExpCmpStr(a, b) {
+      return a < b ? -1 : (a > b ? 1 : 0);
+    }
+
+    /* Python round() 是「四舍六入五取偶」，与 Math.round 在 .5 处结果不同 */
+    function peakExpRound(v) {
+      var f = Math.floor(v);
+      var d = v - f;
+      if (d > 0.5) { return f + 1; }
+      if (d < 0.5) { return f; }
+      return (f % 2 === 0) ? f : f + 1;
+    }
+
+    function peakExpSpan(a, b) {
+      return (a < 10 ? '0' : '') + a + ':00~' + (b < 10 ? '0' : '') + b + ':00';
+    }
+
+    function peakExpPct(v) {
+      return peakExpRound(v) + '%';
+    }
+
+    function peakExpHours(n) {
+      return n ? (n + 'h') : '';
+    }
+
+    /* 与 Python merge_pools 一致：按合并后的机型名聚合，保持首次出现顺序 */
+    function peakExpMergePools(pools) {
+      var merged = {};
+      var order = [];
+      (pools || []).forEach(function (pool) {
+        if (!pool) { return; }
+        var raw = String(pool.name == null ? '' : pool.name).replace(/^\s+|\s+$/g, '');
+        var name = Object.prototype.hasOwnProperty.call(PEAKEXP_MERGE, raw) ? PEAKEXP_MERGE[raw] : raw;
+        if (!name) { return; }
+        var tgt = merged[name];
+        if (!tgt) {
+          tgt = { name: name, cards: 0, by_hour: [], projects: {}, projOrder: [] };
+          for (var z = 0; z < 24; z++) { tgt.by_hour[z] = 0; }
+          merged[name] = tgt;
+          order.push(name);
+        }
+        var c = parseInt(pool.cards, 10);
+        if (!isNaN(c)) { tgt.cards += c; }
+        var series = pool.by_hour || [];
+        for (var h = 0; h < Math.min(24, series.length); h++) {
+          var v = parseFloat(series[h] || 0);
+          if (!isNaN(v)) { tgt.by_hour[h] += v; }
+        }
+        (pool.projects || []).forEach(function (prj) {
+          if (!prj) { return; }
+          var pname = String(prj.name == null ? '' : prj.name).replace(/^\s+|\s+$/g, '') || UNASSIGNED_NAME;
+          var dst = tgt.projects[pname];
+          if (!dst) {
+            dst = { name: pname, by_hour: [] };
+            for (var q = 0; q < 24; q++) { dst.by_hour[q] = 0; }
+            tgt.projects[pname] = dst;
+            tgt.projOrder.push(pname);
+          }
+          var ph = prj.by_hour || [];
+          for (var k = 0; k < Math.min(24, ph.length); k++) {
+            var pv = parseFloat(ph[k] || 0);
+            if (!isNaN(pv)) { dst.by_hour[k] += pv; }
+          }
+        });
+      });
+      return order.map(function (n) {
+        var t = merged[n];
+        t.projects = t.projOrder.map(function (p) { return t.projects[p]; });
+        return t;
+      });
+    }
+
+    /* [true/false]*24 → [[start, end)]，相邻达标小时合并，左闭右开 */
+    function peakExpSegments(flags) {
+      var out = [], i = 0;
+      while (i < 24) {
+        if (!flags[i]) { i++; continue; }
+        var j = i;
+        while (j + 1 < 24 && flags[j + 1]) { j++; }
+        out.push([i, j + 1]);
+        i = j + 1;
+      }
+      return out;
+    }
+
+    /* 某小时占用 ÷ 该机型在册总卡数，口径同 Python pct_of（异常值回落 0） */
+    function peakExpPctOf(series, h, cards) {
+      try {
+        var v = Number((series && series[h]) || 0);
+        if (!isNaN(v) && isFinite(v)) { return v * 100 / cards; }
+      } catch (e) { /* 与 Python except 一致：回落 0 */ }
+      return 0;
+    }
+
+    /* 最长段：并列取起点更早的段，对应 Python max(key=(len, -start)) */
+    function peakExpBestSeg(segs) {
+      var best = segs[0];
+      for (var i = 1; i < segs.length; i++) {
+        var s = segs[i];
+        var len = s[1] - s[0], blen = best[1] - best[0];
+        if (len > blen || (len === blen && s[0] < best[0])) { best = s; }
+      }
+      return best;
+    }
+
+    function peakExpRowsOf(dayLabel, doc) {
+      var rows = [];
+      if (!doc) { return rows; }
+      peakExpMergePools(doc.pools || []).forEach(function (pool) {
+        var cards = Number(pool.cards || 0);
+        if (!(cards > 0)) { return; }
+        var total = pool.by_hour || [];
+        var projects = pool.projects || [];
+
+        var flagsOverall = [];
+        for (var h0 = 0; h0 < 24; h0++) {
+          flagsOverall.push(peakExpPctOf(total, h0, cards) >= PEAKEXP.overall);
+        }
+        var segOverall = peakExpSegments(flagsOverall).map(function (ab) {
+          var peak = -Infinity;
+          for (var t = ab[0]; t < ab[1]; t++) {
+            var p = peakExpPctOf(total, t, cards);
+            if (p > peak) { peak = p; }
+          }
+          return [peak, ab[0], ab[1]];
+        });
+
+        var segSingle = [];
+        var acc50 = [];
+        var run50 = [];
+        var run70 = [];
+        projects.forEach(function (prj) {
+          var name = String(prj.name == null ? '' : prj.name).replace(/^\s+|\s+$/g, '') || UNASSIGNED_NAME;
+          var series = prj.by_hour || [];
+          var flags50 = [], flags70 = [];
+          for (var h = 0; h < 24; h++) {
+            var pct = peakExpPctOf(series, h, cards);
+            flags50.push(pct >= PEAKEXP.single);
+            flags70.push(pct >= PEAKEXP.run);
+          }
+          var segs50 = peakExpSegments(flags50);
+          if (!segs50.length) { return; }
+          segs50.forEach(function (ab) {
+            var peak = -Infinity;
+            for (var t = ab[0]; t < ab[1]; t++) {
+              var p = peakExpPctOf(series, t, cards);
+              if (p > peak) { peak = p; }
+            }
+            segSingle.push([peak, ab[0], ab[1], name]);
+          });
+          var acc = 0;
+          for (var a0 = 0; a0 < 24; a0++) { if (flags50[a0]) { acc++; } }
+          acc50.push([acc, name]);
+          var best = peakExpBestSeg(segs50);
+          run50.push([best[1] - best[0], best[0], best[1], name]);
+          var segs70 = peakExpSegments(flags70);
+          if (segs70.length) {
+            var best7 = peakExpBestSeg(segs70);
+            run70.push([best7[1] - best7[0], best7[0], best7[1], name]);
+          }
+        });
+
+        /* 只保留存在「单一产品 ≥ 50%」段的机型 */
+        if (!segSingle.length) { return; }
+
+        segOverall.sort(function (x, y) {
+          return (x[0] - y[0]) || (x[1] - y[1]);
+        });
+        segSingle.sort(function (x, y) {
+          return (x[0] - y[0]) || (x[1] - y[1]) || peakExpCmpStr(x[3], y[3]);
+        });
+        acc50.sort(function (x, y) {
+          return (y[0] - x[0]) || peakExpCmpStr(x[1], y[1]);
+        });
+        run50.sort(function (x, y) {
+          return (y[0] - x[0]) || (x[1] - y[1]);
+        });
+        run70.sort(function (x, y) {
+          return (y[0] - x[0]) || (x[1] - y[1]);
+        });
+
+        rows.push({
+          date: doc.date || dayLabel,
+          model: pool.name,
+          overall: segOverall.map(function (x) {
+            return peakExpSpan(x[1], x[2]) + '(' + peakExpPct(x[0]) + ')';
+          }).join('\n') || '—',
+          single: segSingle.map(function (x) {
+            return peakExpSpan(x[1], x[2]) + ' ' + x[3] + '(' + peakExpPct(x[0]) + ')';
+          }).join('\n') || '—',
+          acc50: acc50.map(function (x) {
+            return x[1] + ' ' + peakExpHours(x[0]);
+          }).join('\n') || '—',
+          run50: run50.map(function (x) {
+            return x[3] + ' ' + peakExpHours(x[0]) + '\n  ' + peakExpSpan(x[1], x[2]);
+          }).join('\n') || '—',
+          run70: run70.map(function (x) {
+            return x[3] + ' ' + peakExpHours(x[0]) + '\n  ' + peakExpSpan(x[1], x[2]);
+          }).join('\n') || '—'
+        });
+      });
+      return rows;
+    }
+
+    /* 导出弹窗：先选周期（period），再点「导出」；周期以页面所选日期为截止日往前取 */
+    (function wirePeakExport() {
+      var btn = document.getElementById('peak-export-open');
+      var modal = document.getElementById('peak-export-modal');
+      var periodEl = document.getElementById('peak-export-period');
+      var rangeEl = document.getElementById('peak-export-range');
+      var goBtn = document.getElementById('peak-export-go');
+      var statusEl = document.getElementById('peak-export-status');
+      if (!btn || !modal || !periodEl || !goBtn) { return; }
+
+      var busy = false;
+
+      function setStatus(text) {
+        if (statusEl) { statusEl.textContent = text || ''; }
+      }
+
+      function chosenDays() {
+        if (!days.length) { return []; }
+        var idx = curDayIdx();
+        if (idx < 0) { idx = days.length - 1; }
+        var period = periodEl.value || 'day';
+        if (period === 'day') { return [days[idx]]; }
+        var startIdx = 0;
+        if (period !== 'all') {
+          var n = parseInt(period, 10);
+          if (!(n > 0)) { n = 1; }
+          startIdx = Math.max(0, idx - n + 1);
+        }
+        return days.slice(startIdx, idx + 1);
+      }
+
+      function updateRange() {
+        if (!rangeEl) { return; }
+        var list = chosenDays();
+        if (!list.length) {
+          rangeEl.textContent = '没有可用的归档日期';
+          return;
+        }
+        var period = periodEl.value || 'day';
+        var want = period === 'all' ? 0 : (period === 'day' ? 1 : parseInt(period, 10));
+        var txt = list[0] + ' ~ ' + list[list.length - 1] + ' · 共 ' + list.length + ' 天';
+        if (want && list.length < want) {
+          txt += '（往前仅有 ' + list.length + ' 个可用日）';
+        }
+        if (period !== 'day') {
+          txt += ' · 以所选日期 ' + days[curDayIdx()] + ' 为截止';
+        }
+        rangeEl.textContent = txt;
+      }
+
+      function openModal() {
+        periodEl.value = 'day';
+        setStatus('');
+        updateRange();
+        modal.hidden = false;
+        lockPageScroll();
+      }
+
+      function closeModal() {
+        if (busy) { return; }
+        modal.hidden = true;
+        unlockPageScroll();
+      }
+
+      function setBusy(b) {
+        busy = b;
+        goBtn.disabled = b;
+        periodEl.disabled = b;
+        goBtn.textContent = b ? '导出中…' : '导出';
+      }
+
+      function saveBlob(bytes, filename) {
+        var blob = new Blob([bytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () {
+          if (a.parentNode) { a.parentNode.removeChild(a); }
+          URL.revokeObjectURL(url);
+        }, 1500);
+      }
+
+      function doExport() {
+        if (busy) { return; }
+        var list = chosenDays();
+        if (!list.length) {
+          setStatus('没有可导出的归档日期');
+          return;
+        }
+        if (!window.XlsxPeak || typeof window.XlsxPeak.build !== 'function') {
+          setStatus('导出组件未加载，请刷新页面后重试');
+          return;
+        }
+        setBusy(true);
+        setStatus('准备读取 ' + list.length + ' 天数据…');
+
+        var failed = [];
+        var i = 0;
+        function next() {
+          if (i >= list.length) { finish(); return; }
+          var label = list[i];
+          setStatus('正在读取数据 ' + (i + 1) + '/' + list.length + ' · ' + label);
+          loadDay(label, function (err) {
+            if (err || !dayOf(label)) { failed.push(label); }
+            i++;
+            next();
+          });
+        }
+
+        function finish() {
+          setBusy(false);
+          try {
+            var loaded = [];
+            list.forEach(function (label) {
+              var doc = dayOf(label);
+              if (doc) { loaded.push([label, doc]); }
+            });
+            if (!loaded.length) {
+              setStatus('所选周期数据读取失败，请稍后重试');
+              return;
+            }
+            var rows = [];
+            loaded.forEach(function (pair) {
+              rows = rows.concat(peakExpRowsOf(pair[0], pair[1]));
+            });
+            rows.sort(function (x, y) {
+              return peakExpCmpStr(x.date, y.date) || peakExpCmpStr(x.model, y.model);
+            });
+            if (!rows.length) {
+              setStatus('所选周期没有可导出的机型（需存在单一产品 ≥ ' + PEAKEXP.single + '% 的时段）');
+              return;
+            }
+            var start = loaded[0][0], end = loaded[loaded.length - 1][0];
+            var bytes = window.XlsxPeak.build(rows, {
+              overall: PEAKEXP.overall, single: PEAKEXP.single, run: PEAKEXP.run
+            });
+            var name = 'NPU峰值时段_整体' + PEAKEXP.overall + '_单一产品' + PEAKEXP.single + '_' +
+              start.replace(/-/g, '') + '-' + end.replace(/-/g, '') + '.xlsx';
+            saveBlob(bytes, name);
+            var msg = '已导出 ' + rows.length + ' 行 · ' + start +
+              (end !== start ? ' ~ ' + end : '');
+            if (failed.length) { msg += '；' + failed.length + ' 天读取失败：' + failed.join('、'); }
+            setStatus(msg);
+          } catch (e) {
+            setStatus('导出失败：' + (e && e.message ? e.message : String(e)));
+          }
+        }
+
+        next();
+      }
+
+      btn.addEventListener('click', openModal);
+      modal.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (t && t.getAttribute && t.getAttribute('data-peak-export-close')) { closeModal(); }
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !modal.hidden) { closeModal(); }
+      });
+      periodEl.addEventListener('change', function () {
+        if (busy) { return; }
+        setStatus('');
+        updateRange();
+      });
+      goBtn.addEventListener('click', doExport);
+    })();
+
     /* 顶部筛选的唯一分发点：四张汇总图 + 页面文案，一次全部重算 */
     function applyAll(st) {
       mounted.forEach(function (m) {
