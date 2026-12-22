@@ -2413,10 +2413,16 @@
       var platKey = String(plat || '').toLowerCase();
       var repoKey = String(repo || '').toLowerCase();
       /* 编号跳流水线：平台不同，路径不同。
+         Buildkite → 直接用实例带上的 job_url（没有 run_id）
          GitHub → https://github.com/{repo}/actions/runs/{run_id}
          GitCode → {repository_url 去 .git}/actions/runs/{run_id}/job/{job_external_id}
          私仓黑名单（GH_BLOCKED）里的仓库不给链接；缺 run_id 时编号纯文本。 */
       function noCellOf(x, no) {
+        var jobUrl = x[12];
+        if (jobUrl) {
+          return '<a class="rd-link" href="' + esc(jobUrl) + '" target="_blank" ' +
+            'rel="noopener noreferrer" title="打开流水线任务">#' + no + '</a>';
+        }
         var run = x[9];
         if (!run) { return '#' + no; }
         if (platKey === 'gitcode') {
@@ -2485,9 +2491,10 @@
       /* 展开单实例：按任务 id 归组该机型在选中时刻仍存活（运行或排队）的实例，
          与行上的「运行任务 / 排队任务」严格同口径（已结束的实例不列出）。
          实例结构：[运行起, 运行止, 排队起, 排队止, 等待秒, 卡数, 任务id, 实例名, 未释放,
-         run_id, job_external_id, repository_url]，
+         run_id, job_external_id, repository_url, job_url]，
          时间是相对当天 00:00 CST 的秒数，可跨天为负 / 超过 86400；
-         末尾三个字段仅供「编号」跳流水线（GitHub 用 run_id，GitCode 用 run_id + job_external_id）。 */
+         末尾四个字段仅供「编号」跳流水线（GitHub 用 run_id，GitCode 用 run_id + job_external_id，
+         Buildkite 直接用 job_url）。 */
       var ctxKey = d.b0 + '|' + runnerModelSel;
       if (runnerDrillCtx !== ctxKey) {
         runnerDrillCtx = ctxKey;
