@@ -51,13 +51,13 @@
    * 统计范围：单日（页面默认落在「当天」，当天没有归档时取最新一天）。
    *   分母卡时 = Σ clusters[].cards × 统计小时数
    * cards 取自 GET /api/v1/clusters/capacity 返回的 total_cards（最新快照见 out/raw/<date>/_capacity.json，
-   * 13 集群合计约 1,406 卡）。容量稳定时与逐帧积分只差 0.01%，但不再依赖快照帧的完整性。
+   * 14 集群合计约 1,487 卡）。容量稳定时与逐帧积分只差 0.01%，但不再依赖快照帧的完整性。
    * 下面 clusters[] 只是归档缺失时的兜底样例；页面有归档时一律走归档口径。
    */
   var clusters = [
     { name: 'gy-004', cards: 224, capacity: 5376, occupied: 4477 },
     { name: 'cn12-001', cards: 192, capacity: 4608, occupied: 3839 },
-    { name: 'sz-lab', cards: 166, capacity: 3984, occupied: 3319 },
+    { name: 'sz-lab', cards: 192, capacity: 4608, occupied: 3840 },
     { name: 'gy-005', cards: 144, capacity: 3456, occupied: 2879 },
     { name: 'verl-hb3', cards: 144, capacity: 3456, occupied: 2879 },
     { name: 'aiframework-hb3', cards: 112, capacity: 2688, occupied: 2239 },
@@ -65,12 +65,13 @@
     { name: 'gy-001', cards: 88, capacity: 2112, occupied: 1759 },
     { name: 'gy003', cards: 72, capacity: 1728, occupied: 1439 },
     { name: 'wlcb-001', cards: 64, capacity: 1536, occupied: 1280 },
+    { name: 'wlcb-002', cards: 64, capacity: 1536, occupied: 1280 },
     { name: 'sh-002', cards: 56, capacity: 1344, occupied: 1120 },
-    { name: 'sh-001', cards: 32, capacity: 768, occupied: 640 },
+    { name: 'sh-001', cards: 23, capacity: 552, occupied: 460 },
     { name: 'gy006', cards: 8, capacity: 192, occupied: 160 }
   ];
 
-  var TOTAL_CARDS = clusters.reduce(function (s, c) { return s + c.cards; }, 0);  // 1,406
+  var TOTAL_CARDS = clusters.reduce(function (s, c) { return s + c.cards; }, 0);  // 1,487
 
   function fmt(n) {
     return Number(n).toLocaleString('en-US');
