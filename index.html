@@ -763,6 +763,8 @@
     .mh-m-title .rc-pill--sched { background: #FEECEC; color: #A11616; }
     .mh-m-title .rc-pill--narrow { background: #FFF4E5; color: #8A4B00; }
     .mh-m-title .rc-pill--lack { background: var(--page-surface-muted); color: var(--page-text-secondary); }
+    .mh-m-title .rc-pill--notin { background: #EDF2FA; color: #35507A; }
+    .mh-m-title .rc-pill--multi { background: #F1EDFB; color: #5B3EA8; }
     .mh-m-title .mh-m-req {
       margin-left: 10px;
       font-size: 12px;
@@ -1032,9 +1034,11 @@
     .rc-pill--sched { background: #FEECEC; color: #A11616; }
     .rc-pill--narrow { background: #FFF4E5; color: #8A4B00; }
     .rc-pill--lack { background: var(--page-surface-muted); color: var(--page-text-secondary); }
-    /* 两种任务类型标记（只标类型、不判根因、不可点）：暂未接入＝蓝灰（buildkite / buildkitd 任务）；多机非统一调度＝紫（vllm / ascend 前缀标签） */
+    /* 两种任务类型标记（不按联邦配置判根因、但同样可点开「标签资源现况」弹窗，loose 口径）：暂未接入联邦＝蓝灰（buildkite / buildkitd 任务）；多机非统一调度＝紫（vllm / ascend 前缀标签） */
     .rc-pill--notin { background: #EDF2FA; color: #35507A; }
     .rc-pill--multi { background: #F1EDFB; color: #5B3EA8; }
+    /* 弹窗里 loose 口径的「未知」：可调度资源池 / 资源类型没有联邦配置可依据，红色加粗提示 */
+    .mh-m-sub b.rc-unknown { color: var(--danger); font-weight: 700; }
     #runner-drill-table td.rd-rc, #runner-drill-table th[data-sort="rc"] { white-space: nowrap; }
     #runner-drill-table button.rc-pill {
       border: 0; font-family: inherit; cursor: pointer;
@@ -1439,8 +1443,8 @@
                 <thead>
                   <tr>
                     <th>资源类型</th>
-                    <th class="num sortable" data-sort="running" title="该时段内运行或排队过的任务数，按社区×仓库×任务名去重">执行任务数<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="waiting" title="执行任务数中产生过排队的任务数">排队任务数<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="running" title="该时段内运行或排队过的 Job 数（一个实例 = 一个 Job，不按任务名聚合）">执行 Job 数<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="waiting" title="执行 Job 数中产生过排队的 Job 数（按实例计数）">排队 Job 数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="avg">平均等待时长<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="p90">P90 等待时长<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="pmax">最大排队时长<span class="sort-arrow"></span></th>
@@ -1504,7 +1508,7 @@
                       <option value="sched">调度异常</option>
                       <option value="narrow">标签偏窄</option>
                       <option value="lack">资源不足</option>
-                      <option value="notin">暂未接入</option>
+                      <option value="notin">暂未接入联邦</option>
                       <option value="multi">多机非统一调度</option>
                       <option value="na">不判定（-）</option>
                     </select>
@@ -1541,7 +1545,7 @@
                     <th class="sortable" data-sort="name">任务名<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="label">标签<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="st">状态<span class="sort-arrow"></span></th>
-                    <th class="sortable" data-sort="rc" title="可调度资源完全由联邦调度配置决定（标签=scaleSet → members+nodeSelector → 资源池+机型 → 在容量快照里按资源池名与资源类型找机器）。仅对排队中的实例判定，先标任务类型：buildkite / buildkitd 任务标「暂未接入」（还没接入联邦统一调度）；标签以 vllm / ascend 开头的标「多机非统一调度」（一个任务跨多机、由任务自身编排，不按单机标签判定）。这两种只标类型、不可点。其余再判三种根因：调度异常＝标签可达的机器（命中标签 rules）里有空闲充足的却仍在排队；标签偏窄＝标签可达的机器都装不下，但同机型在标签未覆盖的资源池里有空闲充足的机器（别的池子有卡、标签选不到）；资源不足＝标签可达的机器都装不下，同机型的其它池子也没有空闲充足的。标签没指定的机型不参与判定、弹窗也不展示。执行中 / 标签不在联邦配置里不判定（显示 -）；带随机后缀或作业 id 的动态标签先按 meta.labelRules 归一化到标准 scaleSet 再走同一套判定（弹窗会写明命中的规则与映射目标）。点击三种根因结论可查看该标签此刻的资源现况">排队根因<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="rc" title="可调度资源完全由联邦调度配置决定（标签=scaleSet → members+nodeSelector → 资源池+机型 → 在容量快照里按资源池名与资源类型找机器）。仅对排队中的实例判定，先标任务类型：buildkite / buildkitd 任务标「暂未接入联邦」（还没接入联邦统一调度）；标签以 vllm / ascend 开头的标「多机非统一调度」（一个任务跨多机、由任务自身编排，不按单机标签判定）。这两种不按联邦配置判根因，但同样可点开弹窗：可调度资源池 / 资源类型显示未知，只列当前资源类型的全部机器、不展示「标签可达」列，行态只有绿（单机充足）/ 红（单机不足）。其余再判三种根因：调度异常＝标签可达的机器（命中标签 rules）里有空闲充足的却仍在排队；标签偏窄＝标签可达的机器都装不下，但同机型在标签未覆盖的资源池里有空闲充足的机器（别的池子有卡、标签选不到）；资源不足＝标签可达的机器都装不下，同机型的其它池子也没有空闲充足的。标签没指定的机型不参与判定、弹窗也不展示。执行中 / 标签不在联邦配置里不判定（显示 -）；带随机后缀或作业 id 的动态标签先按 meta.labelRules 归一化到标准 scaleSet 再走同一套判定（弹窗会写明命中的规则与映射目标）。点击任一结论可查看该标签此刻的资源现况">排队根因<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="q">排队开始<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="s">开始执行<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="e">执行结束<span class="sort-arrow"></span></th>

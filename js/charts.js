@@ -248,6 +248,18 @@
     return list;
   }
 
+  /* 取「某一天」某社区自己的归档记录：仓库构成（repos）、任务家族（names）、Pod 数都是当天的真实值。
+     不能拿上面那份 projects 并集（来自 IDX.projects）：索引里每个社区只留「首次出现那天」的整条记录，
+     按它等比缩放会把那天的仓库构成搬到别的日期 —— 例如 verl-project/uni-agent 只在 12-01~12-03 出现过，
+     但按 12-01 的构成缩放后，12-25/12-26 的 tooltip 里也会凭空出现「uni-agent 卡时 3.455」。 */
+  function dayProjectOf(dayIdx, name) {
+    var list = projectsOf(days[dayIdx]) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === name) { return list[i]; }
+    }
+    return null;
+  }
+
   /* 社区列表取所有归档日的并集：不同天出现的社区并不完全一样（各天各有增删）。
      并集之后再按「该天该窗口卡时 > 0」过滤，
      这样切到哪一天都只显示当天真实出现过的社区，不会带出 0 值行。
@@ -522,19 +534,24 @@
     var cap = win && win.cap > 0 ? win.cap : SLOT_CAP * st.span;
     var rows = projects.map(function (p) {
       var hours = sumWindow(slotData.byProject[p.name][st.day], st.start, st.end);
-      /* 仓库明细只有「按天」卡时，用该项目的窗口/全天比例把它折到当前窗口，
-         保证 Σ 各仓库卡时 == 项目卡时（tooltip 里三项数据互相自洽） */
-      var scale = p.hours > 0 ? hours / p.hours : 0;
+      /* 仓库明细只有「按天」卡时，用该社区当天的归档记录，再按窗口/全天比例折到当前窗口，
+         保证 Σ 各仓库卡时 == 项目卡时（tooltip 里三项数据互相自洽）。
+         必须用当天的记录，不能用并集里的首次出现记录：否则会把别的日期的仓库构成带过来 */
+      var rec = dayProjectOf(st.day, p.name);
+      var dayHours = rec ? rec.hours : 0;
+      var scale = dayHours > 0 ? hours / dayHours : 0;
       return {
         name: p.name,
         hours: hours,
         /* Pod 数按卡时同比缩放，保持「卡时 / Pod」的量级不变 */
-        pods: p.hours > 0 ? Math.max(1, Math.round(p.pods * hours / p.hours)) : 0,
-        repos: (p.repos || []).map(function (r) {
+        pods: (rec && dayHours > 0 && hours > 0)
+          ? Math.max(1, Math.round((rec.pods || 0) * hours / dayHours))
+          : 0,
+        repos: (rec && rec.repos ? rec.repos : []).map(function (r) {
           return { name: r.name, hours: r.card_hours * scale };
         }).sort(function (a, b) { return b.hours - a.hours; }),
         /* 未归属没有仓库可列，改按 env 名称家族展示（lease-env-<hash>… 这类） */
-        names: (p.names || []).map(function (r) {
+        names: (rec && rec.names ? rec.names : []).map(function (r) {
           return { name: r.name, hours: r.card_hours * scale, pods: r.pods };
         }).sort(function (a, b) { return b.hours - a.hours; })
       };
@@ -1908,13 +1925,19 @@
 
       var rows = projects.map(function (p) {
         var hours = sumWindow(slotData.byProject[p.name][st.day], st.start, st.end);
+        /* 与排名图 tooltip 同口径：取该社区当天的归档记录（Pod / 主仓库都按当天算） */
+        var rec = dayProjectOf(st.day, p.name);
+        var dayHours = rec ? rec.hours : 0;
         /* Pod 数按卡时同比缩放，与排名图 tooltip 用同一算法 */
-        var pods = p.hours > 0 ? Math.max(0, Math.round(p.pods * hours / p.hours)) : 0;
+        var pods = (rec && dayHours > 0 && hours > 0)
+          ? Math.max(0, Math.round((rec.pods || 0) * hours / dayHours))
+          : 0;
+        var repos = rec && rec.repos ? rec.repos : [];
         return {
           name: p.name,
           hours: hours,
           pods: pods,
-          repo: p.repos.length ? p.repos[0].name : '—',
+          repo: repos.length ? repos[0].name : '—',
           unassigned: p.name === UNASSIGNED_NAME
         };
       }).filter(function (d) {
@@ -1965,7 +1988,7 @@
       setText('detail-takeaway', bits.join('；') + '。');
     }
 
-    /* ---------- Runner 排队（按任务名归类）----------
+    /* ---------- Runner 排队（Job 口径：一个实例 = 一个 Job，不按任务名聚合）----------
      * 数据源＝归档 runner.tasks[]（emit_archive_js.py 由 env 记录按 job_display_name 归一产出：
      *   排队区间 = [created_at - wait_duration, created_at)，运行区间 = [created_at, expires_at)）。
      * 时序按「5 分钟一桶、一天 288 桶」统计：r5/w5 是 [值, 游程长度, ...] 游程编码
@@ -2061,49 +2084,33 @@
     function hourText(h) { return h >= 24 ? '24:00' : pad(h) + ':00'; }
 
     /* 把 288 桶的 5 分钟序列按当前「粒度 × 区间」聚合，返回
-     * { labels, pc, pq, c, q, denom, b0, b1, cfg, interval }。
-     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：占用 / 申请卡数取自归档
-     * runner.models[] 的 rc5 / wc5，每个 5 分钟桶就是该时段内申请卡数之和（整数，无小数）。
+     * { labels, nr, nw, b0, b1, cfg, interval }。
+     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：运行 / 排队 Job 数取自归档
+     * runner.models[] 的 r5 / w5（每个 5 分钟桶是该时刻仍在运行 / 仍在排队的 Job 数，一个实例 = 一个 Job，
+     * 不再按任务名聚合）。
      * 15 / 30 分钟粒度只取时段起点那个 5 分钟桶的瞬时值，不做区间平均——回填数据还原不出
-     * 真实执行时长，逐桶平均只会造出「半张卡」这种无意义的小数；每个粒度都是一个精确时刻。
-     * pc / pq 是「占该作用域在册总卡数 denom 的百分比」，两段堆叠之和允许超过 100%；
-     * c / q 为原始整数卡数，nr / nw 为该时刻运行 / 排队实例数（供 tooltip 展示），
+     * 真实执行时长，逐桶平均只会造出「半个 Job」这种无意义的小数；每个粒度都是一个精确时刻。
+     * nr / nw 为该时刻运行 / 排队 Job 数；
      * b0/b1 记每根柱覆盖的 5 分钟桶下标，供点击下钻反查。 */
     function runnerSeriesData(st) {
       var models = runnerModels(st);
       var sel = models.filter(function (m) { return m.name === runnerModelSel; });
-      var fullC = [], fullQ = [], fullR = [], fullW = [], i;
-      for (i = 0; i < BUCKETS5; i++) { fullC.push(0); fullQ.push(0); fullR.push(0); fullW.push(0); }
+      var fullR = [], fullW = [], i;
+      for (i = 0; i < BUCKETS5; i++) { fullR.push(0); fullW.push(0); }
       sel.forEach(function (m) {
-        var cc = decode5(m.rc5), qq = decode5(m.wc5);
         var rr = decode5(m.r5), ww = decode5(m.w5);
         for (i = 0; i < BUCKETS5; i++) {
-          fullC[i] += cc[i]; fullQ[i] += qq[i];
           fullR[i] += rr[i]; fullW[i] += ww[i];
         }
       });
-      /* 分母 = 当前选中车型的在册卡数 */
-      var reg = runnerRegCards(st), denom = 0;
-      sel.forEach(function (m) { denom += (reg[m.name] || 0); });
-      /* 该时刻的具体在册卡数（容量快照）：掉卡会让它小于全天在册数。
-         100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。 */
-      var capS = cap5minOf(days[st.day]);
-      var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
-      var cards5 = [];
-      for (i = 0; i < BUCKETS5; i++) {
-        if (!capCards) { cards5.push(denom); continue; }
-        var fi = cap5minFrameOf(capS, i);
-        cards5.push(fi >= 0 ? (capCards[fi] || 0) : 0);
-      }
       var cfg = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
       var start = Math.max(0, Math.min(23, st.start)) * 12;
       var end = Math.max(1, Math.min(24, st.end)) * 12;
       if (end <= start) { end = Math.min(BUCKETS5, start + 12); }
-      var labels = [], c = [], q = [], nr = [], nw = [], b0 = [], b1 = [], j;
+      var labels = [], nr = [], nw = [], b0 = [], b1 = [], j;
       if (cfg.group <= 1) {
         for (i = start; i < end; i++) {
           labels.push(BUCKET_LABELS5[i]);
-          c.push(fullC[i]); q.push(fullQ[i]);
           nr.push(fullR[i]); nw.push(fullW[i]);
           b0.push(i); b1.push(i + 1);
         }
@@ -2111,21 +2118,14 @@
         for (i = start; i < end; i += cfg.group) {
           j = Math.min(end, i + cfg.group);
           labels.push(BUCKET_LABELS5[i]);
-          /* 取时段起点这一刻的瞬时卡数，不做区间平均（见上方口径说明） */
-          c.push(fullC[i]); q.push(fullQ[i]);
+          /* 取时段起点这一刻的瞬时 Job 数，不做区间平均（见上方口径说明） */
           nr.push(fullR[i]); nw.push(fullW[i]);
           b0.push(i); b1.push(j);
         }
       }
-      function asPct(arr) {
-        return arr.map(function (v) {
-          return denom > 0 ? Math.round(v / denom * 1000) / 10 : 0;
-        });
-      }
       /* x 轴刻度自适应稀疏：控制在约 12 个以内，区间短时全部显示 */
       var interval = labels.length <= 12 ? 0 : Math.ceil(labels.length / 12) - 1;
-      return { labels: labels, c: c, q: q, nr: nr, nw: nw,
-               pc: asPct(c), pq: asPct(q), denom: denom, cards5: cards5,
+      return { labels: labels, nr: nr, nw: nw,
                b0: b0, b1: b1, cfg: cfg, interval: interval };
     }
 
@@ -2156,8 +2156,8 @@
       runnerModelSel = rows[0].m.name;
     }
 
-    /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：既是汇总表
-     * 「总卡数」列，也是时序图算「占在册卡数」比例时的分母基准。 */
+    /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：用于汇总表
+     * 「总卡数」列（时序图已改为 Job 数口径，不再用它做比例分母）。 */
     function runnerRegCards(st) {
       var reg = {};
       clustersOf(days[st.day]).forEach(function (c) {
@@ -2206,6 +2206,19 @@
       var p = function (n) { return (n < 10 ? '0' : '') + n; };
       return t.getFullYear() + '/' + p(t.getMonth() + 1) + '/' + p(t.getDate()) + ' ' +
         p(t.getHours()) + ':' + p(t.getMinutes()) + ':' + p(t.getSeconds());
+    }
+
+    /* 联邦配置版本展示文案（明细表与「标签资源现况」弹窗共用，需在 renderRunnerDrill 外层）：
+       基线版本（effectiveAt 为空）写明「基线」；带生效时间的显示浏览器本地时间，与 absTime 口径一致。 */
+    function rcVerLabel(v) {
+      if (!v || !v.id) { return ''; }
+      /* 内部版本条目带毫秒时间戳 t；外部直接传 payload 版本（只有 effectiveAt）时按 effectiveAt 现算 */
+      var ms = isFinite(v.t) ? v.t : (v.effectiveAt ? Date.parse(v.effectiveAt) : NaN);
+      if (!v.effectiveAt || !isFinite(ms)) { return '基线版本（' + v.id + '）'; }
+      var t = new Date(ms);
+      var p = function (n) { return (n < 10 ? '0' : '') + n; };
+      return v.id + '（生效 ' + t.getFullYear() + '/' + p(t.getMonth() + 1) + '/' + p(t.getDate()) + ' ' +
+        p(t.getHours()) + ':' + p(t.getMinutes()) + ':' + p(t.getSeconds()) + '）';
     }
 
     /* 时段任务明细的生效区间：未点柱子时默认取顶部「全局筛选 · 时段」所选区间，
@@ -2262,31 +2275,30 @@
       return vs[Math.min(vs.length - 1, Math.floor(vs.length * q))];
     }
 
-    /* 某机型在 [b0,b1) 这组 5 分钟桶内的任务数：按任务 id（社区×仓库×任务名）去重，
-       同一任务并发多个 pod 只算 1 个任务。
+    /* 某机型在 [b0,b1) 这组 5 分钟桶内的 Job 数：一个实例 = 一个 Job，不再按任务名（任务 id）聚合，
+       同一任务并发多个 pod 就算多个 Job。
        inst 每项 [运行起, 运行止, 排队起, 排队止, 排队时长秒, 卡数, 任务id]，单位秒。
-       run = 执行任务数：运行或排队区间命中窗口的任务并集，保证包含「排队任务数」；
-       wait = 排队任务数：排队区间命中窗口的任务。 */
+       run = 执行 Job 数：运行或排队区间命中窗口的实例数，保证包含「排队 Job 数」；
+       wait = 排队 Job 数：排队区间命中窗口的实例数。 */
     function runnerWindowTasks(m, b0, b1) {
       var t0 = b0 * 300, t1 = b1 * 300;
       var inst = m.inst || [];
-      var runIds = {}, waitIds = {}, waits = [];
+      var run = 0, wait = 0, waits = [];
       for (var i = 0; i < inst.length; i++) {
         var x = inst[i];
         var isRun = x[0] < t1 && x[1] > t0;
         var isWait = x[4] > 0 && x[3] > x[2] && x[2] < t1 && x[3] > t0;
-        var id = x[6];
-        if (isRun || isWait) { runIds[id] = 1; }
-        if (isWait) { waitIds[id] = 1; waits.push(x[4]); }
+        if (isRun || isWait) { run++; }
+        if (isWait) { wait++; waits.push(x[4]); }
       }
-      return { run: Object.keys(runIds).length, wait: Object.keys(waitIds).length, waits: waits };
+      return { run: run, wait: wait, waits: waits };
     }
 
     /* 汇总表的数据行（含在册卡数区间 / 总卡时），按当前排序状态排好；表格渲染与默认选中共用。
        全部列都跟随顶部「日期＋时段」：
          总卡数 = 该时段内 5 分钟容量快照的最小~最大在册卡数（掉卡会让它变成区间）；
          总卡时 = 该时段在册卡数的积分；占用卡时 = 实例区间与时段交集的卡时；
-         执行/排队任务数 = 该时段内命中窗口的任务数（按社区×仓库×任务名去重）；
+         执行/排队 Job 数 = 该时段内命中窗口的实例数（一个实例 = 一个 Job，不按任务名聚合）；
          平均/P90/最大等待 = 实例排队时长分布；全天窗口的占用卡时直接用归档天级值。 */
     function runnerTableRows(st) {
       var day = days[st.day];
@@ -2442,8 +2454,9 @@
        时间是相对当天 00:00 CST 的秒数，可跨天为负 / 超过 86400。
        排队时长 = x[4]；执行时长 = x[1] - x[0]（运行中且未释放时加「+」）；
        占用/申请卡数 = x[5]（执行中的实例记占用卡数，排队中的实例记申请卡数）；
-       「排队根因」列只对排队中的实例判定：先看任务类型标记（buildkite / buildkitd → 暂未接入；
-       vllm / ascend 前缀标签 → 多机非统一调度，这两种只标类型、不可点），再走联邦配置判定
+       「排队根因」列只对排队中的实例判定：先看任务类型标记（buildkite / buildkitd → 暂未接入联邦；
+       vllm / ascend 前缀标签 → 多机非统一调度，这两种不按联邦配置判根因，但也可点开「标签资源现况」弹窗，
+       弹窗按 loose 口径只列当前资源类型的全部机器、只有绿/红两态），再走联邦配置判定
        （调度异常 / 标签偏窄 / 资源不足，结论按钮点开「标签资源现况」弹窗，复用 #mh-modal），
        其余情况显示 '-' 不可点。 */
     function renderRunnerDrill(st) {
@@ -2476,16 +2489,34 @@
          （不能把申请的卡分散到多台机器），所以「空闲充足」按单机剩余 ≥ 申请卡数判断：
            存在「标签可达且单机充足」→ 调度异常；
            否则「标签不可达但单机充足」（同机型在别的池子有卡用不上）→ 标签偏窄；否则 → 资源不足。
-         先于联邦判定的两种任务类型标记（只标类型、不做根因判定、不可点）：
-           buildkite / buildkitd 任务（标签 bk:<queue>/<resource_class>，或实例名 buildkite-* / buildkitd-*）→ 暂未接入；
+         先于联邦判定的两种任务类型标记（不按联邦配置判根因，但可点开「标签资源现况」弹窗，
+         弹窗走 loose 口径：不列「标签可达」、只列当前资源类型的全部机器、行态只有绿/红）：
+           buildkite / buildkitd 任务（标签 bk:<queue>/<resource_class>，或实例名 buildkite-* / buildkitd-*）→ 暂未接入联邦；
            标签以 vllm / ascend 开头的实例 → 多机非统一调度（ascend-<作业id>-…-sglang-* 也在这里截住，
              不再走下面的归一化规则：多机任务按「单机剩余卡数 ≥ 申请卡数」判充足的口径不成立）。
          动态标签归一化：runner 池级随机标签（linux-*-<卡数>[-<集群>]-<随机串>）
            不可能逐个写进 yaml，先按 meta.labelRules（tools/build_fedsched.py 的 LABEL_RULES 生成）映射到同类
-           标准 scaleSet，再走上面同一套判定；原标签精确命中 fsSets 时不做映射。
+           标准 scaleSet，再走上面同一套判定；原标签精确命中该版本 scaleSets 时不做映射。
          执行中、标签既不在联邦 scaleSet 里也匹配不上归一化规则、该时刻无容量快照 → 不判定，显示 '-'。 */
       var FS = window.RESOURCE_FEDSCHED || null;
-      var fsSets = (FS && FS.scaleSets) || {};
+      /* 配置版本：FS.versions 按生效时间升序（基线版本 effectiveAt 为空、排最前，适用于全部历史时刻）。
+         页面按实例「开始排队时刻」（day + x[2] 拼成的绝对时间）选当时生效的版本：
+         生效时间 <= 排队开始时间 的最后一个版本，早于所有带时间版本时落到基线。
+         老产物没有 versions 时退回顶层 FS.scaleSets 单一版本（全部实例同一份配置）。 */
+      var rcVersions = [];
+      ((FS && FS.versions) || []).forEach(function (v) {
+        if (!v || !v.scaleSets) { return; }
+        var t = v.effectiveAt ? Date.parse(v.effectiveAt) : NaN;
+        rcVersions.push({
+          id: v.id || '', effectiveAt: v.effectiveAt || null,
+          t: isNaN(t) ? -Infinity : t, sets: v.scaleSets
+        });
+      });
+      if (!rcVersions.length) {
+        rcVersions.push({ id: '', effectiveAt: null, t: -Infinity, sets: (FS && FS.scaleSets) || {} });
+      }
+      rcVersions.sort(function (a, b) { return a.t - b.t; });
+      var fsCurVer = rcVersions[rcVersions.length - 1];
       /* 动态标签归一化规则（由 build_fedsched.py 校验过目标 scaleSet 存在；顺序匹配，先命中先用） */
       var rcNormRules = [];
       ((FS && FS.meta && FS.meta.labelRules) || []).forEach(function (r) {
@@ -2521,6 +2552,19 @@
         return String(a.cl).localeCompare(String(b.cl)) || ipCmp(a.ip, b.ip);
       });
       var rcBase = { day: day, at: atLabel, model: runnerModelSel || '', nodes: rcNodes };
+      /* 按实例开始排队时刻选当时生效的配置版本（排队跨过版本生效时刻的，仍用开始排队那一刻的版本） */
+      var rcDayBaseMs = new Date(day + 'T00:00:00+08:00').getTime();
+      function rcVersionOf(x) {
+        var q = x[2];
+        if (typeof q !== 'number' || !isFinite(q) || isNaN(rcDayBaseMs)) { return fsCurVer; }
+        var t = rcDayBaseMs + q * 1000;
+        var pick = null;
+        for (var i = 0; i < rcVersions.length; i++) {
+          if (rcVersions[i].t <= t) { pick = rcVersions[i]; } else { break; }
+        }
+        return pick || rcVersions[0];
+      }
+      /* 版本展示文案用外层 rcVerLabel(v)（openRcModal 也要用，故定义在 renderRunnerDrill 之外） */
       /* 按标签解析联邦配置（动态标签先归一化到标准 scaleSet，解析的是归一化后的那个 scaleSet）：
            models = 标签指定机型（scaleSet.models；缺失时取 rules 里的机型并集），其它机型不参与、不展示；
            nodes  = 机型命中 models 的机器（弹窗逐台列出）：
@@ -2528,16 +2572,19 @@
                      reach=false → 同机型出现在标签未覆盖的资源池，标签不可达（别的池子有卡但标签选不到），
                                    用于「标签偏窄」判定与弹窗的「标签可达」列。 */
       var rcLabelCache = {};
-      function rcLabelCtx(label) {
+      function rcLabelCtx(label, ver) {
         if (!label) { return null; }
-        if (rcLabelCache.hasOwnProperty(label)) { return rcLabelCache[label]; }
+        var v = ver || fsCurVer;
+        var ck = (v.id || '') + '\t' + label;
+        if (rcLabelCache.hasOwnProperty(ck)) { return rcLabelCache[ck]; }
+        var sets = v.sets || {};
         var ctx = null;
-        var ss = fsSets[label];
+        var ss = sets[label];
         var norm = null;
         if (!ss) {
           /* 动态标签：原标签不在配置里 → 先归一化到标准 scaleSet，再按那个 scaleSet 解析 */
           norm = rcNormLabel(label);
-          if (norm) { ss = fsSets[norm.to] || null; }
+          if (norm) { ss = sets[norm.to] || null; }
           /* 规则命中但目标不在配置里（生成期已逐档校验，正常不会发生）→ 当没命中，不判定 */
           if (!ss) { norm = null; }
         }
@@ -2570,17 +2617,20 @@
             pools: rulePools,
             nodes: nodes,
             norm: norm,
-            mapped: norm ? norm.to : label
+            mapped: norm ? norm.to : label,
+            ver: v
           };
         }
-        rcLabelCache[label] = ctx;
+        rcLabelCache[ck] = ctx;
         return ctx;
       }
-      /* 不判定根因、只标任务类型的两种标记（优先级高于联邦配置判定）：
-           buildkite / buildkitd 任务 → 暂未接入（还没接入联邦统一调度：标签形如 bk:<queue>/<resource_class>，
+      /* 不按联邦配置判根因、只标任务类型的两种标记（优先级高于联邦配置判定）：
+           buildkite / buildkitd 任务 → 暂未接入联邦（还没接入联邦统一调度：标签形如 bk:<queue>/<resource_class>，
              实例名形如 buildkite-<job uuid>-<短码> / buildkitd-…，不按单机标签做根因判定）；
            vllm / ascend 开头的标签 → 多机非统一调度（一个任务跨多机、由任务自身编排而非联邦按标签选机，
              单机「空闲是否充足」的口径不适用）。
+         这两种标记同样可点开「标签资源现况」弹窗，但没有联邦配置上下文（ctx 为空），
+         弹窗走 loose 口径：可调度资源池 / 资源类型显示「未知」、只列当前资源类型的全部机器、不展示「标签可达」列、行态只有绿 / 红。
          标签取 x[13]，实例名取 x[7]（旧日期包没有标签字段时也能按名字认出 buildkite / buildkitd）。 */
       function rcTagMark(x) {
         var lb = String(x[13] || '').trim();
@@ -2588,8 +2638,8 @@
         var ll = lb.toLowerCase(), nl = nm.toLowerCase();
         if (ll.indexOf('bk:') === 0 || ll.indexOf('buildkite') === 0 || ll.indexOf('buildkitd') === 0 ||
             nl.indexOf('buildkite') === 0 || nl.indexOf('buildkitd') === 0) {
-          return { key: 'notin', text: '暂未接入', rank: 3,
-            tip: 'buildkite / buildkitd 任务：暂未接入联邦统一调度，不判定排队根因' };
+          return { key: 'notin', text: '暂未接入联邦', rank: 3,
+            tip: 'buildkite / buildkitd 任务：暂未接入联邦统一调度，不按联邦配置判定排队根因' };
         }
         if (ll.indexOf('vllm') === 0 || ll.indexOf('ascend') === 0) {
           return { key: 'multi', text: '多机非统一调度', rank: 4,
@@ -2597,11 +2647,11 @@
         }
         return null;
       }
-      function rcVerdict(s, x) {
+      function rcVerdict(s, x, ver) {
         if (s !== 'queued') { return null; }
         var mark = rcTagMark(x);
         if (mark) { return mark; }
-        var lc = rcLabelCtx(x[13] || '');
+        var lc = rcLabelCtx(x[13] || '', ver);
         if (!lc) { return null; }
         var per = x[5] || 0;
         var ok = false, warn = false;
@@ -2620,8 +2670,10 @@
         var t = taskById[x[6]] || {};
         var repo = t.repo || '';
         var plat = t.platform || '';
-        var rc = rcVerdict(s, x);
-        /* 只有三种根因结论才解析「标签资源现况」上下文（暂未接入 / 多机非统一调度 只做标记、不可点） */
+        var rcVer = rcVersionOf(x);
+        var rc = rcVerdict(s, x, rcVer);
+        /* 只有三种根因结论才解析「标签资源现况」上下文（暂未接入联邦 / 多机非统一调度 没有联邦配置上下文，
+           弹窗按 loose 口径渲染，只依赖 rcBase 里的容量快照） */
         var rcJudge = !!(rc && (rc.key === 'sched' || rc.key === 'narrow' || rc.key === 'lack'));
         rows.push({
           x: x, st: s, t: t,
@@ -2642,7 +2694,8 @@
           rcCtx: rc ? {
             key: rc.key, text: rc.text, label: x[13] || '', per: x[5] || 0,
             tip: rc.tip || '',
-            ctx: rcJudge ? rcLabelCtx(x[13] || '') : null
+            ctx: rcJudge ? rcLabelCtx(x[13] || '', rcVer) : null,
+            ver: rcVer
           } : null,
           rcBase: rcBase
         });
@@ -2715,16 +2768,20 @@
         return x.label;
       }
       /* 排队根因单元格：判定得出时是可点开「标签资源现况」的结论按钮；
-         暂未接入 / 多机非统一调度 只标任务类型、没有可展开的资源现况 → 不可点的 pill；
+         暂未接入联邦 / 多机非统一调度 没有联邦配置上下文，但同样可点开弹窗（loose 口径，只列当前资源类型）；
          其余（执行中 / 标签不命中）显示灰色 '-' */
       function rcCell(x, idx) {
         if (!x.rcCtx) { return '<span class="rd-rc-na">-</span>'; }
-        if (!x.rcCtx.ctx) {
-          return '<span class="rc-pill rc-pill--' + x.rcCtx.key + '" title="' +
-            esc(x.rcCtx.tip || x.rcCtx.text) + '">' + esc(x.rcCtx.text) + '</span>';
+        var c = x.rcCtx;
+        var loose = (c.key === 'notin' || c.key === 'multi');
+        if (!c.ctx && !loose) {
+          return '<span class="rc-pill rc-pill--' + c.key + '" title="' +
+            esc(c.tip || c.text) + '">' + esc(c.text) + '</span>';
         }
-        return '<button type="button" class="rc-pill rc-pill--' + x.rcCtx.key + '" data-rc="' + idx +
-          '" title="点击查看该标签此刻的资源现况">' + esc(x.rcCtx.text) + '</button>';
+        var tip = (c.tip ? c.tip + '；' : '') +
+          (loose ? '点击查看当前资源类型的资源现况' : '点击查看该标签此刻的资源现况');
+        return '<button type="button" class="rc-pill rc-pill--' + c.key + '" data-rc="' + idx +
+          '" title="' + esc(tip) + '">' + esc(c.text) + '</button>';
       }
       body.innerHTML = shown.map(function (x, idx) {
         var i = x.x, s = x.st;
@@ -2761,31 +2818,57 @@
       syncSortHeaders('runner-drill-table', drillSortKey, drillSortDir);
     }
 
-    /* 「标签资源现况」弹窗：点排队根因结论打开，复用 #mh-modal / #mh-modal-body。
-       候选机器完全来自联邦配置（config/fedsched）：标签 → scaleSet 的 rules（成员资源池 × 指定机型）→
-       在 capacity_5min.nodes 里按「资源池名 + 资源类型（机型）」找到对应机器。
-       动态标签（随机后缀 / 作业 id / modelcfg）先按 meta.labelRules 归一化到标准 scaleSet，弹窗副行会写明
-       「规则 id → 标准标签」，表格解析的是归一化后的那个 scaleSet。
-       只列标签指定机型（scaleSet.models）的机器；标签没指定的机型（如只选了 910B1/910B3 时的 B4）不展示、不参与判定。
-       「标签可达」：命中 rules（成员池 × 指定机型）= 可达，标签能调度到；同机型落在标签未覆盖的资源池 = 不可达（别的池子有卡但标签选不到）。
-       固定 7 列（资源池 / 卡型 / IP / 卡数 / 剩余卡数 / 标签可达 / 空闲充足与否），
-       一行一台机器（一个 IP）：一个实例只能落在同一台机器上，不能把申请的卡分散到多台机器，
-       所以「空闲充足」按单机剩余卡数判断，不能先按资源池汇总再比。
-       行态：可达且充足 → 绿（能申请），不可达但充足 → 琥珀（有卡用不上），不足 → 红（装不下整实例）。排序：绿 → 琥珀 → 红。 */
+    /* 「标签资源现况」弹窗：点排队根因结论打开，复用 #mh-modal / #mh-modal-body。两种口径：
+       strict（调度异常 / 标签偏窄 / 资源不足，有联邦配置上下文 ctx）：
+         候选机器完全来自联邦配置（config/fedsched）：标签 → scaleSet 的 rules（成员资源池 × 指定机型）→
+         在 capacity_5min.nodes 里按「资源池名 + 资源类型（机型）」找到对应机器。
+         动态标签（随机后缀 / 作业 id / modelcfg）先按 meta.labelRules 归一化到标准 scaleSet，弹窗副行会写明
+         「规则 id → 标准标签」，表格解析的是归一化后的那个 scaleSet。
+         只列标签指定机型（scaleSet.models）的机器；标签没指定的机型（如只选了 910B1/910B3 时的 B4）不展示、不参与判定。
+         「标签可达」：命中 rules（成员池 × 指定机型）= 可达，标签能调度到；同机型落在标签未覆盖的资源池 = 不可达（别的池子有卡但标签选不到）。
+         固定 7 列（资源池 / 卡型 / IP / 卡数 / 剩余卡数 / 标签可达 / 空闲充足与否），
+         一行一台机器（一个 IP）：一个实例只能落在同一台机器上，不能把申请的卡分散到多台机器，
+         所以「空闲充足」按单机剩余卡数判断，不能先按资源池汇总再比。
+         行态：可达且充足 → 绿（能申请），不可达但充足 → 琥珀（有卡用不上），不足 → 红（装不下整实例）。排序：绿 → 琥珀 → 红。
+       loose（暂未接入联邦 / 多机非统一调度，没有联邦配置上下文 ctx 为空）：
+         可调度资源池 / 资源类型显示「未知」（红色加粗）；配置资源池那一行改为只展示当前资源类型的剩余情况；
+         不展示「标签可达」列（6 列）；数据只列容量快照里当前资源类型（当前选中的资源类型 base.model）的全部机器；
+         行态只有绿（单机剩余充足）/ 红（单机剩余不足）两色，排序绿 → 红。 */
     function openRcModal(row) {
       var modal = document.getElementById('mh-modal');
       var body = document.getElementById('mh-modal-body');
-      if (!row || !row.rcCtx || !row.rcCtx.ctx || !row.rcBase || !modal || !body) { return; }
+      if (!row || !row.rcCtx || !row.rcBase || !modal || !body) { return; }
       var c = row.rcCtx, base = row.rcBase, lc = c.ctx;
-      var nodes = (lc.nodes || []).map(function (n) {
-        var enough = n.free >= c.per;
-        var state = enough ? (n.reach ? 'ok' : 'warn') : 'short';
-        return {
-          cl: n.cl, ip: n.ip, model: n.model, reach: !!n.reach,
-          total: n.total, free: n.free, enough: enough,
-          state: state === 'ok' ? 0 : (state === 'warn' ? 1 : 2), stateKey: state
-        };
-      });
+      var loose = !lc && (c.key === 'notin' || c.key === 'multi');
+      if (!lc && !loose) { return; }
+      var curModel = base.model || '';
+      var nodes = [], modelTxt, poolTxt;
+      if (loose) {
+        /* loose：没有联邦配置上下文，只按当前资源类型（base.model）列出容量快照里的全部机器，只有绿 / 红两态 */
+        (base.nodes || []).forEach(function (n) {
+          if (n.model !== curModel) { return; }
+          var enough = n.free >= c.per;
+          nodes.push({
+            cl: n.cl, ip: n.ip, model: n.model, reach: false,
+            total: n.total, free: n.free, enough: enough,
+            state: enough ? 0 : 1, stateKey: enough ? 'ok' : 'short'
+          });
+        });
+        modelTxt = '未知';
+        poolTxt = '未知';
+      } else {
+        nodes = (lc.nodes || []).map(function (n) {
+          var enough = n.free >= c.per;
+          var state = enough ? (n.reach ? 'ok' : 'warn') : 'short';
+          return {
+            cl: n.cl, ip: n.ip, model: n.model, reach: !!n.reach,
+            total: n.total, free: n.free, enough: enough,
+            state: state === 'ok' ? 0 : (state === 'warn' ? 1 : 2), stateKey: state
+          };
+        });
+        modelTxt = (lc.models || []).join(' / ') || '—';
+        poolTxt = (lc.pools || []).join(' / ') || '—';
+      }
       nodes.sort(function (a, b) {
         return a.state - b.state ||
           String(a.cl).localeCompare(String(b.cl)) ||
@@ -2798,33 +2881,64 @@
           '<td><span class="rc-ip">' + esc(p.ip || '—') + '</span></td>' +
           '<td class="num">' + fmt(p.total) + '</td>' +
           '<td class="num">' + fmt(p.free) + '</td>' +
-          '<td>' + (p.reach
+          (loose ? '' : '<td>' + (p.reach
             ? '<span class="rc-pill rc-pill--ok">可达</span>'
-            : '<span class="rc-pill rc-pill--muted">不可达</span>') + '</td>' +
+            : '<span class="rc-pill rc-pill--muted">不可达</span>') + '</td>') +
           '<td>' + (p.enough
             ? '<span class="rc-pill rc-pill--ok">充足</span>'
             : '<span class="rc-pill rc-pill--short">不足</span>') + '</td>' +
           '</tr>';
       }).join('');
-      var modelTxt = (lc.models || []).join(' / ') || '—';
-      var poolTxt = (lc.pools || []).join(' / ') || '—';
-      var verdictCls = c.key === 'sched' ? 'sched' : (c.key === 'narrow' ? 'narrow' : 'lack');
+      var colCount = loose ? 6 : 7;
+      var verdictCls = (c.key === 'sched' || c.key === 'narrow' || c.key === 'lack' ||
+        c.key === 'notin' || c.key === 'multi') ? c.key : 'lack';
       /* 动态标签：明确告诉你弹窗表格解析的是归一化后的哪个标准 scaleSet（以及命中的规则 id） */
-      var normTxt = lc.norm
+      var normTxt = lc && lc.norm
         ? '<div class="mh-m-sub">动态标签归一化：规则 <b>' + esc(lc.norm.id) + '</b> → 标准标签 <b>' +
           esc(lc.mapped) + '</b>' +
           (lc.norm.note ? '<span class="rc-norm-note">' + esc(lc.norm.note) + '</span>' : '') +
           '</div>'
         : '';
+      /* 判定所用配置版本：按该实例开始排队时刻落到当时生效的版本（基线 = 版本机制启用前的本地配置） */
+      var verTxt = c.ver && c.ver.id
+        ? '<div class="mh-m-sub">判定配置版本 <b>' + esc(rcVerLabel(c.ver)) + '</b></div>'
+        : '';
+      /* 配置资源池那一行：strict 展示联邦配置的成员池 / 指定机型；loose 只展示当前资源类型的剩余情况 */
+      var subLine;
+      if (loose) {
+        var nTot = 0, nFree = 0, nEnough = 0;
+        nodes.forEach(function (p) {
+          nTot += p.total || 0; nFree += p.free || 0;
+          if (p.enough) { nEnough++; }
+        });
+        subLine =
+          '<div class="mh-m-sub">可调度资源池 <b class="rc-unknown">未知</b>' +
+            ' · 资源类型 <b class="rc-unknown">未知</b></div>' +
+          '<div class="mh-m-sub">当前资源类型剩余情况：<b>' + esc(curModel || '—') + '</b>' +
+            ' · 共 <b>' + fmt(nodes.length) + '</b> 台 · 总卡 <b>' + fmt(nTot) + '</b> 张' +
+            ' · 剩余 <b>' + fmt(nFree) + '</b> 张 · 单机充足 <b>' + fmt(nEnough) + '</b> 台</div>';
+      } else {
+        subLine = '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b>' +
+            ' · 机型 <b>' + esc(modelTxt) + '</b>' +
+          '</div>';
+      }
+      var emptyTxt = loose
+        ? '该时刻容量快照里没有资源类型「' + esc(curModel || '—') + '」的机器'
+        : '该时刻标签「' + esc(c.label) + '」的机型（' + esc(modelTxt) + '）在容量快照里没有机器';
+      var legendHtml = loose
+        ? '<span><i style="background:#34A853"></i>该机空闲充足（装得下整实例）</span>' +
+          '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>'
+        : '<span><i style="background:#34A853"></i>可达且单机充足（能申请）</span>' +
+          '<span><i style="background:#FAAD14"></i>不可达但单机充足（别的池子有卡，标签没覆盖）</span>' +
+          '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>';
       body.innerHTML =
         '<div class="mh-m-head">' +
           '<div class="mh-m-title">' + esc(c.label) + '（' + esc(base.day) + ' ' + esc(base.at) + '）' +
             '<span class="rc-pill rc-pill--' + verdictCls + '">' + esc(c.text) + '</span>' +
             '<span class="mh-m-req">申请 <b>' + fmt(c.per) + ' 卡</b> / 单机</span></div>' +
           normTxt +
-          '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b>' +
-            ' · 机型 <b>' + esc(modelTxt) + '</b>' +
-          '</div>' +
+          verTxt +
+          subLine +
         '</div>' +
         '<div class="mh-m-scroll rc-scroll">' +
           '<table class="rc-table"><thead><tr>' +
@@ -2832,18 +2946,15 @@
             '<th>卡型</th><th>IP</th>' +
             '<th class="num" title="该 IP 这台机器的在册卡数">卡数</th>' +
             '<th class="num" title="该 IP 这台机器的剩余卡数 = 卡数 − 占用卡数">剩余卡数</th>' +
-            '<th title="可达 = 命中本标签 rules（成员池 × 指定机型）；不可达 = 同机型在标签未覆盖的资源池，有卡但标签选不到">标签可达</th>' +
+            (loose ? '' :
+            '<th title="可达 = 命中本标签 rules（成员池 × 指定机型）；不可达 = 同机型在标签未覆盖的资源池，有卡但标签选不到">标签可达</th>') +
             '<th>空闲充足与否</th>' +
           '</tr></thead><tbody>' +
-            (rcRowsHtml || '<tr><td colspan="7">该时刻标签「' + esc(c.label) + '」的机型（' + esc(modelTxt) + '）在容量快照里没有机器</td></tr>') +
+            (rcRowsHtml || '<tr><td colspan="' + colCount + '">' + emptyTxt + '</td></tr>') +
           '</tbody></table>' +
         '</div>' +
         /* 图例固定在弹窗底部，不随表格滚动 */
-        '<div class="rc-legend">' +
-          '<span><i style="background:#34A853"></i>可达且单机充足（能申请）</span>' +
-          '<span><i style="background:#FAAD14"></i>不可达但单机充足（别的池子有卡，标签没覆盖）</span>' +
-          '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>' +
-        '</div>';
+        '<div class="rc-legend">' + legendHtml + '</div>';
       /* 复用 #mh-modal：清掉「社区占用明细」的上下文，关闭 / 遮罩 / Escape 走现有 closeMhModal */
       mhModalCtx = null;
       modal.hidden = false;
@@ -2905,10 +3016,10 @@
       }
     }
 
-    /* 运行 / 排队时序：所选资源类型逐 5 分钟「占在册卡数」的堆叠柱。
-     * 下段＝已占用卡数占比（青绿），上段＝排队申请卡数占比（琥珀黄），两段之和允许超过 100%；
-     * 100% 处画一条参考线。tooltip 给总卡数、已分配（任务数/卡数）、未分配、排队申请（任务数/卡数）及占比。
-     * 柱子点击见 ensureRunnerCharts 里绑定的下钻（同一根再点一次收起明细）。 */
+    /* 运行 / 排队时序：所选资源类型逐时刻「运行 / 排队 Job 数」的堆叠柱。
+     * 口径与 runnerSeriesData 一致：取归档 runner.models[] 的 r5 / w5，一个实例 = 一个 Job，
+     * 不再按任务名聚合、也不再换算成卡数占比；下段＝运行 Job 数（青绿），上段＝排队 Job 数（琥珀黄）。
+     * tooltip 只给运行 / 排队 Job 数。柱子点击见 ensureRunnerCharts 里绑定的下钻（同一根再点一次收起明细）。 */
     function runnerSeriesOption(st) {
       var d = runnerSeriesData(st);
       RUNNER_SDATA = d;
@@ -2917,7 +3028,7 @@
         textStyle: { fontFamily: FONT, color: C.ink },
         grid: { left: 8, right: 16, top: 30, bottom: 24, containLabel: true },
         legend: {
-          data: ['已占用卡数', '排队申请卡数'], right: 0, top: 0,
+          data: ['运行 Job 数', '排队 Job 数'], right: 0, top: 0,
           itemWidth: 12, itemHeight: 8,
           textStyle: { color: C.label, fontSize: 11 }
         },
@@ -2933,25 +3044,13 @@
           axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(11,18,32,0.06)' } },
           formatter: function (ps) {
             var idx = ps[0].dataIndex;
-            var used = d.c[idx], queued = d.q[idx];
-            /* 总卡数取该时刻的容量快照（掉卡时小于全天在册数）；没有快照时回落到全天在册数 */
-            var total = (d.cards5 && d.cards5[idx] > 0)
-              ? Math.round(d.cards5[idx]) : Math.round(d.denom);
-            var free = Math.max(0, total - used);
             var dot = function (color) {
               return '<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:' +
                 color + ';margin-right:6px;vertical-align:middle"></i>';
             };
-            var pctOf = function (v) {
-              return d.denom > 0 ? (Math.round(v / d.denom * 1000) / 10) + '%' : '0%';
-            };
             var s = '<b>' + (d.labels[idx] || ps[0].axisValue) + '</b>';
-            s += '<br>总卡数：' + fmt(total) + ' 张';
-            s += '<br>' + dot(C.series3) + '已分配资源：' + fmt(d.nr[idx]) + ' 个任务 · ' +
-                 fmt(used) + ' 张卡（' + pctOf(used) + '）';
-            s += '<br>' + dot('#94A3B8') + '未分配资源：' + fmt(free) + ' 张卡（' + pctOf(free) + '）';
-            s += '<br>' + dot(C.warning) + '排队申请资源：' + fmt(d.nw[idx]) + ' 个任务 · ' +
-                 fmt(queued) + ' 张卡（' + pctOf(queued) + '）';
+            s += '<br>' + dot(C.series3) + '运行 Job 数：' + fmt(d.nr[idx]) + ' 个';
+            s += '<br>' + dot(C.warning) + '排队 Job 数：' + fmt(d.nw[idx]) + ' 个';
             return s;
           }
         },
@@ -2962,34 +3061,24 @@
           axisLabel: { color: C.label, fontSize: 10, interval: d.interval }
         },
         yAxis: {
-          type: 'value', name: '占在册卡数',
+          type: 'value', name: 'Job 数', minInterval: 1,
           nameTextStyle: { color: C.label, fontSize: 10 },
           axisLine: { show: false }, axisTick: { show: false },
-          axisLabel: { color: C.label, fontSize: 10, formatter: '{value}%' },
+          axisLabel: { color: C.label, fontSize: 10, formatter: '{value}' },
           splitLine: { lineStyle: { color: C.grid, type: 'dashed' } }
         },
         series: [
           {
-            name: '已占用卡数', type: 'bar', stack: 'total',
+            name: '运行 Job 数', type: 'bar', stack: 'job',
             barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
             itemStyle: { color: C.series3 },
-            data: d.pc,
-            markLine: {
-              silent: true, symbol: 'none',
-              lineStyle: { color: C.label, type: 'dashed', width: 1 },
-              label: {
-                position: 'insideEndTop', formatter: '在册 100%',
-                color: C.label, fontSize: 10,
-                backgroundColor: 'rgba(255,255,255,0.92)', padding: [2, 4], borderRadius: 2
-              },
-              data: [{ yAxis: 100 }]
-            }
+            data: d.nr
           },
           {
-            name: '排队申请卡数', type: 'bar', stack: 'total',
+            name: '排队 Job 数', type: 'bar', stack: 'job',
             barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
             itemStyle: { color: C.warning },
-            data: d.pq
+            data: d.nw
           }
         ]
       };
@@ -3128,7 +3217,7 @@
       renderRunnerTable(windowState());
     });
     /* 明细表：文本列（项目/仓库/平台/流水线名/任务名/标签）首次点击按升序，时间与数值列按降序；
-       排队根因按严重度升序（调度异常 → 标签偏窄 → 资源不足 → 暂未接入 → 多机非统一调度 → 不判定），首点即把要看的排前面 */
+       排队根因按严重度升序（调度异常 → 标签偏窄 → 资源不足 → 暂未接入联邦 → 多机非统一调度 → 不判定），首点即把要看的排前面 */
     var DRILL_TEXT_SORTS = { proj: 1, repo: 1, plat: 1, wf: 1, name: 1, label: 1, rc: 1 };
     bindSort('runner-drill-table', function (k) {
       if (k === drillSortKey) {
