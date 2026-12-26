@@ -244,7 +244,7 @@
     /* === KPI === */
     .kpis {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: var(--space-3);
       margin-top: var(--space-5);
     }
@@ -896,7 +896,7 @@
 
     /* === Responsive === */
     @media (max-width: 1100px) {
-      .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .charts-grid { grid-template-columns: 1fr; }
       .callouts { grid-template-columns: 1fr; }
     }
@@ -1298,7 +1298,7 @@
     <main>
       <!-- ===== Tab 1：资源运营 ===== -->
       <div class="tabpanel" data-panel="resource">
-      <!-- KPI：三张卡全部由 assets/charts.js 的 updateCopy() 按顶部「日期＋时段」重写 -->
+      <!-- KPI：两张卡全部由 assets/charts.js 的 updateCopy() 按顶部「日期＋时段」重写 -->
       <section class="kpis" id="overview" aria-label="核心指标">
         <article class="kpi">
           <p class="kpi__label">资源整体卡时</p>
@@ -1309,11 +1309,6 @@
           <p class="kpi__label">Pod 占用卡时</p>
           <p class="kpi__value"><span id="kpi-occupied">28,109</span><small>卡时</small></p>
           <p class="kpi__note">整体使用率 <b id="kpi-util">83.3%</b></p>
-        </article>
-        <article class="kpi">
-          <p class="kpi__label">Top3 项目集中度</p>
-          <p class="kpi__value"><span id="kpi-top3">40.5</span><small>%</small></p>
-          <p class="kpi__note">占整体资源 · 占已分配 <b id="kpi-top3-attr">54.3%</b></p>
         </article>
       </section>
 

@@ -1860,7 +1860,6 @@
       var attributed = Math.max(0, allHours - unHours);
       var alloc = ranked.filter(function (d) { return d.name !== UNASSIGNED_NAME; });
       var top4 = alloc.slice(0, 4).reduce(function (s, d) { return s + d.hours; }, 0);
-      var top3 = alloc.slice(0, 3).reduce(function (s, d) { return s + d.hours; }, 0);
       var restN = Math.max(0, alloc.length - 4);
       var restHours = Math.max(0, attributed - top4);
 
@@ -1873,9 +1872,8 @@
       setText('tk-s-rest-n', String(restN));
       setText('tk-s-rest', pct(restHours, attributed || 1));
 
-      /* KPI 三卡（整体卡时 / Pod 占用 / Top3）：与图表同源同窗口。
-         分母＝Σ卡数 × 实际覆盖小时数、占用＝窗口内卡时之和（见 archiveWindow）；
-         Top3 由归档 projects[] 现算，不再有构造值 */
+      /* KPI 两卡（整体卡时 / Pod 占用）：与图表同源同窗口。
+         分母＝Σ卡数 × 实际覆盖小时数、占用＝窗口内卡时之和（见 archiveWindow） */
       var occupied = real ? real.occupied : sumWindow(slotData.total[st.day], st.start, st.end);
 
       setText('kpi-cards', fmt(real ? real.cards : SLOT_CAP));
@@ -1883,8 +1881,6 @@
       setText('kpi-hours', real ? String(Math.round(real.hours * 100) / 100) : String(st.span));
       setText('kpi-occupied', fmt(Math.round(occupied)));
       setText('kpi-util', pct(occupied, cap || 1));
-      setText('kpi-top3', (top3 / (cap || 1) * 100).toFixed(1));
-      setText('kpi-top3-attr', pct(top3, attributed || 1));
     }
 
     /* ---------- 明细表：社区 × 窗口 ----------
