@@ -453,8 +453,8 @@
       product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16', est: true
     },
     'npu-32': {
-      chip: 'npu-32', detail: 'npu-32（基础设施叫法，芯片未核实）',
-      product: '', est: true
+      chip: 'Ascend 950 PR/DT', detail: 'Ascend 950 PR/DT（基础设施叫法 npu-32，业务口径归到 950 PR/DT）',
+      product: 'Atlas 350 PCIe 卡 / 950 SuperPoD（待核）', est: true
     }
   };
 
@@ -465,7 +465,15 @@
     return { chip: s, detail: '未收录，需现场核实', product: '', est: false };
   }
 
-  /* 坐标轴上的短名：直接用型号，如 910C / 910B3 / 300I duo / 910B3/910B4 / npu-32 */
+  /* 展示名：把基础设施叫法换成业务口径的芯片名（npu-32 → Ascend 950 PR/DT）。
+     归档与统计口径的 key 仍是原值（npu-32），只在展示时换名。 */
+  var MODEL_LABEL = { 'npu-32': 'Ascend 950 PR/DT' };
+  function modelName(raw) {
+    var s = String(raw || '');
+    return MODEL_LABEL[s] || s;
+  }
+
+  /* 坐标轴上的短名：直接用型号，如 910C / 910B3 / 300I duo / 910B3/910B4 / Ascend 950 PR/DT */
   function poolShort(raw) {
     return poolType(raw).chip;
   }
@@ -479,7 +487,8 @@
   }
 
   /* 机型家族备注（芯片代号）：资源类型旁边的小字备注，如 Ascend 910B3 → A2B3。
-     没收录的机型（npu-32 等芯片未核实的）不标，避免编造。
+     没收录的机型（芯片未核实的）不标，避免编造。
+     npu-32 是按业务口径标注的 A5（与 950 PR/DT 同家族）。
      注意：根因「标签资源现况」弹窗内不展示家族备注。 */
   var MODEL_FAMILY = {
     'Ascend 910 C': 'A3',
@@ -492,7 +501,8 @@
     '910B3/910B4': 'A2B3/A2B4',
     '300I duo': '310P',
     'Ascend 950 PR': 'A5',
-    'Ascend 950 DT': 'A5'
+    'Ascend 950 DT': 'A5',
+    'npu-32': 'A5'
   };
 
   function modelFamily(raw) {
@@ -769,7 +779,7 @@
     });
     html += '</tr></thead><tbody>';
     rows.forEach(function (r, ri) {
-      html += '<tr><th class="mh-sticky mh-rowh" title="' + esc(r.name) + '">' +
+      html += '<tr><th class="mh-sticky mh-rowh" title="' + esc(modelName(r.name)) + '">' +
         esc(poolShort(r.name)) + modelFamilyTag(r.name) + '</th>';
       hours.forEach(function (hh) {
         var cap = mhCapOf(r, d.cov, hh);
@@ -2400,7 +2410,7 @@
         }
         return '<tr' + (m.name === runnerModelSel ? ' class="is-sel"' : '') +
           ' data-model="' + esc(m.name) + '">' +
-          '<td>' + esc(m.name) + modelFamilyTag(m.name) + '</td>' +
+          '<td>' + esc(modelName(m.name)) + modelFamilyTag(m.name) + '</td>' +
           '<td class="num">' + fmt(x.running) + '</td>' +
           '<td class="num">' + fmt(x.waiting) + '</td>' +
           '<td class="num">' + durText(x.avg) + '</td>' +
@@ -2945,7 +2955,7 @@
           : '多机调度属于业务方脚本调度，可调度资源池和资源类型未知，仅展示当前资源类型的剩余情况';
         subLine =
           '<div class="mh-m-sub mh-m-warn"><b class="rc-unknown">' + esc(looseNote) + '</b></div>' +
-          '<div class="mh-m-sub">当前资源类型剩余情况：<b>' + esc(curModel || '—') + '</b>' +
+          '<div class="mh-m-sub">当前资源类型剩余情况：<b>' + esc(modelName(curModel) || '—') + '</b>' +
             ' · 共 <b>' + fmt(nodes.length) + '</b> 台 · 总卡 <b>' + fmt(nTot) + '</b> 张' +
             ' · 剩余 <b>' + fmt(nFree) + '</b> 张 · 单机充足 <b>' + fmt(nEnough) + '</b> 台</div>';
       } else {
@@ -2954,7 +2964,7 @@
           '<div class="mh-m-sub">机型 <b>' + esc(modelTxt) + '</b></div>';
       }
       var emptyTxt = loose
-        ? '该时刻容量快照里没有资源类型「' + esc(curModel || '—') + '」的机器'
+        ? '该时刻容量快照里没有资源类型「' + esc(modelName(curModel) || '—') + '」的机器'
         : '该时刻标签「' + esc(c.label) + '」的机型（' + esc(modelTxt) + '）在容量快照里没有机器';
       var legendHtml = loose
         ? '<span><i style="background:#34A853"></i>该机空闲充足（装得下整实例）</span>' +
@@ -3141,7 +3151,7 @@
         ? '全天'
         : (hourText(st.start) + '–' + hourText(st.end));
       setText('range-runner', day + ' ' + span + ' · ' + sc.gran);
-      setText('runner-scope-label', runnerModelSel || '—');
+      setText('runner-scope-label', modelName(runnerModelSel) || '—');
       ensureRunnerCharts();
       if (runnerCharts.series) { runnerCharts.series.setOption(runnerSeriesOption(st), true); }
       runnerApplyView(st);
@@ -3425,7 +3435,7 @@
         var ovTxt = r.overallHours > 0 ? r.overallHours.toFixed(1) + ' h' : '—';
         var sgTxt = r.singleHours > 0 ? r.singleHours.toFixed(1) + ' h' : '—';
         var head = '<tr class="peak-row' + (open ? ' is-open' : '') + '" data-model="' + esc(r.name) + '">' +
-          '<td class="peak-mdl">' + esc(r.name) + modelFamilyTag(r.name) + '</td>' +
+          '<td class="peak-mdl">' + esc(modelName(r.name)) + modelFamilyTag(r.name) + '</td>' +
           '<td class="num"><span class="peak-val' + (r.overallHours ? '' : ' is-zero') + '">' + ovTxt + '</span>' +
             '<div class="peak-bar"><i style="width:' + barW(r.overallHours) + '%"></i></div></td>' +
           '<td class="num"><span class="peak-val' + (r.singleHours ? '' : ' is-zero') + '">' + sgTxt + '</span>' +
@@ -3926,7 +3936,7 @@
       CAP_MODELS.forEach(function (n) {
         var o = document.createElement('option');
         o.value = n;
-        o.textContent = n + (modelFamily(n) ? '（' + modelFamily(n) + '）' : '');
+        o.textContent = modelName(n) + (modelFamily(n) ? '（' + modelFamily(n) + '）' : '');
         sel.appendChild(o);
       });
       cap5minPick = CAP_MODELS[0] || '全部';
@@ -4129,7 +4139,7 @@
             ph += '<th class="ref-pool" rowspan="' + p.models.length + '">' +
               esc(clusterPoolName(p.name)) + '<span class="ref-pool__sum">' + fmt(p.total) + ' 卡</span></th>';
           }
-          ph += '<td class="ref-model">' + esc(m.name) + '</td>' +
+          ph += '<td class="ref-model">' + esc(modelName(m.name)) + '</td>' +
             '<td class="num">' + fmt(m.cards) + '</td></tr>';
         });
       });
