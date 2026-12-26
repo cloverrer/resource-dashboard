@@ -348,14 +348,16 @@
       box-shadow: 0 1px 2px rgba(11, 18, 32, 0.08);
     }
     .gran-switch button:focus-visible { outline: 2px solid var(--page-brand-soft-strong); outline-offset: 1px; }
-    /* 时段任务明细：社区下拉 + 仓库/任务名搜索 */
+    /* 时段任务明细：社区 / 状态 / 排队根因下拉 + 仓库/任务名搜索 */
     .drill-filters {
       display: inline-flex;
       align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
       gap: 8px;
       flex: none;
     }
-    .drill-filters .drill-select { min-width: 132px; }
+    .drill-filters .drill-select { min-width: 118px; }
     .drill-filters .drill-search {
       width: 190px;
       cursor: text;
@@ -572,7 +574,7 @@
       font-size: 11px;
       color: var(--page-text-muted);
     }
-    /* 时刻任务明细的「平台」徽标：区分 gitcode / github / codearts */
+    /* 时刻执行记录的「平台」徽标：区分 gitcode / github / codearts */
     .rd-plat {
       display: inline-block;
       padding: 0 6px;
@@ -756,11 +758,32 @@
       font-weight: 500;
       color: var(--page-text-muted);
     }
+    /* 弹窗标题里的结论徽标与申请卡数：优先于 .mh-m-title span 的弱化样式 */
+    .mh-m-title .rc-pill { margin-left: 10px; font-size: 12px; font-weight: 600; }
+    .mh-m-title .rc-pill--sched { background: #FEECEC; color: #A11616; }
+    .mh-m-title .rc-pill--narrow { background: #FFF4E5; color: #8A4B00; }
+    .mh-m-title .rc-pill--lack { background: var(--page-surface-muted); color: var(--page-text-secondary); }
+    .mh-m-title .mh-m-req {
+      margin-left: 10px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--page-text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .mh-m-title .mh-m-req b { font-weight: 700; color: var(--page-text); }
     .mh-m-sub { margin-top: 2px; font-size: 12px; color: var(--page-text-muted); }
     .mh-m-sub b {
       font-weight: 600;
       color: var(--page-text-secondary);
       font-variant-numeric: tabular-nums;
+    }
+    /* 「标签资源现况」弹窗：动态标签归一化口径注释（规则命中 → 标准 scaleSet，换行小字） */
+    .rc-norm-note {
+      display: block;
+      margin-top: 1px;
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--page-text-muted);
     }
 
     /* 弹窗表格：两行表头 + 行 hover / 展开态，与峰值时段表同一套视觉 */
@@ -967,61 +990,28 @@
       word-break: break-all;
       overflow-wrap: anywhere;
     }
-    /* 时刻任务明细：流水线名 / 任务名两列也允许折行（文件名可能很长） */
+    /* 时刻执行记录：项目 / 仓库 / 流水线名 / 任务名允许折行（文件名、任务名可能很长） */
+    #runner-drill-table th:nth-child(1), #runner-drill-table td:nth-child(1),
+    #runner-drill-table th:nth-child(2), #runner-drill-table td:nth-child(2),
     #runner-drill-table th:nth-child(4), #runner-drill-table td:nth-child(4),
     #runner-drill-table th:nth-child(5), #runner-drill-table td:nth-child(5) {
       white-space: normal;
       word-break: break-all;
       overflow-wrap: anywhere;
     }
-    /* 时刻下钻两张表（卡分布明细在上、时刻任务明细在下）同属 #runner-drill-section */
-    #runner-drill-section > .table-panel + .table-panel { margin-top: var(--space-4); }
-    #runner-card-table tbody tr { cursor: default; }
-    /* 卡分布明细的数字列（卡数 / 占用卡数 / 剩余卡数）不折行，避免千分位被拆开 */
-    #runner-card-table th.num, #runner-card-table td.num { white-space: nowrap; word-break: normal; }
+    /* 时刻执行记录的数字列（时长）不折行，避免千分位被拆开 */
+    #runner-drill-table td.num { white-space: nowrap; word-break: normal; }
     .qtable td.num, .qtable th.num { text-align: right; font-variant-numeric: tabular-nums; }
     .qtable tbody tr:hover { background: var(--page-brand-soft); }
     .qtable tbody tr { cursor: pointer; }
     .qtable tbody tr.is-sel { background: var(--page-brand-soft-strong); }
-    /* 时刻任务明细：点击行展开单实例（社区/仓库/任务名聚合 → 每个 env 一行） */
-    #runner-drill-table tbody tr.rd-task { cursor: default; }
-    #runner-drill-table tbody tr.rd-task[data-task] { cursor: pointer; }
-    #runner-drill-table tbody tr.rd-task[data-task]:hover .rd-chev { color: var(--page-brand); }
-    #runner-drill-table td.rd-toggle { text-align: center; }
-    #runner-drill-table .rd-chev {
-      display: inline-block; width: 16px;
-      color: var(--page-text-secondary); font-size: 14px; line-height: 1;
-      transition: transform .15s ease, color .15s ease;
-    }
-    #runner-drill-table .rd-chev.is-open { transform: rotate(90deg); color: var(--page-brand); }
-    #runner-drill-table .rd-chev.is-empty { visibility: hidden; }
-    #runner-drill-table tr.rd-task.is-open > td { background: var(--page-brand-soft); }
-    #runner-drill-table tr.rd-detail > td {
-      background: var(--page-brand-soft); padding: 4px 10px 10px 32px;
-      border-bottom: 1px solid var(--page-border);
-    }
-    #runner-drill-table tr.rd-detail:hover > td { background: var(--page-brand-soft); }
-    #runner-drill-table tr.rd-detail { cursor: default; }
-    #runner-drill-table .rd-sub { width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed; }
-    #runner-drill-table .rd-sub th {
-      padding: 4px 8px; text-align: left; font-weight: 600; font-size: 10.5px;
-      color: var(--page-text-muted); border-bottom: 1px solid var(--page-border);
-      white-space: nowrap; word-break: normal;
-      position: static; background: transparent;   /* 覆盖主表头的吸顶与底色 */
-    }
-    #runner-drill-table .rd-sub td {
-      padding: 4px 8px; border-bottom: 1px dashed var(--page-border);
-      color: var(--page-text-secondary); white-space: nowrap; word-break: normal;
-    }
-    #runner-drill-table .rd-sub tbody tr { cursor: default; }
-    #runner-drill-table .rd-sub tbody tr:hover { background: transparent; }
-    #runner-drill-table .rd-sub tr:last-child td { border-bottom: 0; }
-    /* 编号跳流水线：可点编号用品牌蓝，悬停下划线 */
-    #runner-drill-table .rd-sub a.rd-link { color: var(--page-brand); font-weight: 600; }
-    #runner-drill-table .rd-sub a.rd-link:hover { color: var(--page-brand-hover); text-decoration: underline; }
-    #runner-drill-table .rd-sub td.num, #runner-drill-table .rd-sub th.num {
-      text-align: right; font-variant-numeric: tabular-nums;
-    }
+    /* 时刻执行记录：一个实例一行平铺（不再按任务名聚合 / 不再点击展开），行不可点选 */
+    #runner-drill-table tbody tr { cursor: default; }
+    /* 标签列（runner scale set 名较长）：单元格内截断，悬停 title 看全名 */
+    #runner-drill-table td.rd-label { overflow: hidden; text-overflow: ellipsis; }
+    /* 任务名可点跳流水线：用品牌蓝，悬停下划线 */
+    #runner-drill-table a.rd-link { color: var(--page-brand); font-weight: 600; }
+    #runner-drill-table a.rd-link:hover { color: var(--page-brand-hover); text-decoration: underline; }
     #runner-drill-table .rd-st {
       display: inline-block; padding: 0 6px; border-radius: var(--radius-pill);
       font-size: 10.5px; line-height: 16px; white-space: nowrap;
@@ -1029,6 +1019,63 @@
     #runner-drill-table .rd-st.running { background: #E8F7EE; color: #1D7A3C; }
     #runner-drill-table .rd-st.queued { background: #FFF4E0; color: #A45F00; }
     #runner-drill-table .rd-st.ended { background: var(--page-surface-muted); color: var(--page-text-muted); }
+    /* 排队根因列：结论 pill（可点开「标签资源现况」弹窗）/ 不判定时的 '-' */
+    .rc-pill {
+      display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill);
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
+    .rc-pill--ok { background: #E7F6EC; color: #1D7A3C; }
+    .rc-pill--warn { background: #FFF4E5; color: #8A4B00; }
+    .rc-pill--short { background: #FEECEC; color: #A11616; }
+    .rc-pill--muted { background: var(--page-surface-muted); color: var(--page-text-muted); }
+    /* 列内三种根因结论（由联邦调度配置判定）：调度异常＝红（标签可达的机器空闲充足却排着），标签偏窄＝琥珀（标签可达的机器都装不下、同机型在标签未覆盖的资源池有卡），资源不足＝中性灰（标签可达的机器都装不下且同机型别处也无空闲充足机器） */
+    .rc-pill--sched { background: #FEECEC; color: #A11616; }
+    .rc-pill--narrow { background: #FFF4E5; color: #8A4B00; }
+    .rc-pill--lack { background: var(--page-surface-muted); color: var(--page-text-secondary); }
+    /* 两种任务类型标记（只标类型、不判根因、不可点）：暂未接入＝蓝灰（buildkite / buildkitd 任务）；多机非统一调度＝紫（vllm / ascend 前缀标签） */
+    .rc-pill--notin { background: #EDF2FA; color: #35507A; }
+    .rc-pill--multi { background: #F1EDFB; color: #5B3EA8; }
+    #runner-drill-table td.rd-rc, #runner-drill-table th[data-sort="rc"] { white-space: nowrap; }
+    #runner-drill-table button.rc-pill {
+      border: 0; font-family: inherit; cursor: pointer;
+    }
+    #runner-drill-table button.rc-pill:hover { text-decoration: underline; }
+    #runner-drill-table button.rc-pill:focus-visible { outline: 2px solid var(--page-brand); outline-offset: 1px; }
+    #runner-drill-table .rd-rc-na { color: var(--page-text-disabled); }
+    /* === 标签资源现况弹窗（复用 #mh-modal；表格视觉对齐 design/root-cause-modal） === */
+    .rc-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .rc-table thead th {
+      position: sticky; top: 0; z-index: 2; padding: 8px 10px;
+      border-bottom: 1px solid var(--page-border); background: var(--page-bg);
+      text-align: left; font-size: 11.5px; font-weight: 600;
+      color: var(--page-text-muted); white-space: nowrap;
+    }
+    .rc-table tbody td {
+      padding: 9px 10px; border-bottom: 1px solid var(--page-border);
+      color: var(--page-text-secondary); white-space: nowrap;
+    }
+    .rc-table tbody tr:last-child td { border-bottom: 0; }
+    .rc-table th.num, .rc-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .rc-table td.num { font-family: var(--font-mono); color: var(--page-text); }
+    .rc-table .rc-cl { font-family: var(--font-mono); font-weight: 600; color: var(--page-text); }
+    .rc-table .rc-ip { font-family: var(--font-mono); font-size: 12px; color: var(--page-text-secondary); font-variant-numeric: tabular-nums; }
+    .rc-table tbody tr.is-ok > td:first-child { box-shadow: inset 3px 0 0 #34A853; }
+    .rc-table tbody tr.is-warn > td:first-child { box-shadow: inset 3px 0 0 #FAAD14; }
+    .rc-table tbody tr.is-short > td:first-child { box-shadow: inset 3px 0 0 #FF4D4F; }
+    .rc-table tbody tr.is-short { background: #FEF7F7; }
+    .rc-table tbody tr.is-warn { background: #FFFBF3; }
+    /* 排队根因弹窗的数据区：表格滚动，图例固定在底部（不随滚动条滚动） */
+    #mh-modal-body .mh-m-scroll.rc-scroll { padding-bottom: 8px; }
+    .rc-legend {
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+      flex: none; margin-top: 2px; padding: 10px 0 18px;
+      border-top: 1px solid var(--page-border);
+      font-size: 11.5px; color: var(--page-text-secondary);
+    }
+    .rc-legend i {
+      display: inline-block; width: 9px; height: 9px; margin-right: 5px;
+      border-radius: 2px; vertical-align: baseline;
+    }
     /* 可排序表头：点击切换升/降序，箭头指示当前排序列 */
     .qtable th.sortable { cursor: pointer; user-select: none; }
     .qtable th.sortable:hover { color: var(--page-text); }
@@ -1392,7 +1439,7 @@
                 <thead>
                   <tr>
                     <th>资源类型</th>
-                    <th class="num sortable" data-sort="running" title="该时段内运行或排队过的任务数，按社区×仓库×任务名去重，与时刻任务明细的行维度一致">执行任务数<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="running" title="该时段内运行或排队过的任务数，按社区×仓库×任务名去重">执行任务数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="waiting" title="执行任务数中产生过排队的任务数">排队任务数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="avg">平均等待时长<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="p90">P90 等待时长<span class="sort-arrow"></span></th>
@@ -1428,47 +1475,14 @@
           </div>
         </section>
 
-        <!-- 时刻下钻：两张表同属一个分区，默认收起，点上方时序图柱子才展开；
+        <!-- 时刻下钻：默认收起，点上方时序图柱子才展开；
              与顶部「资源类型汇总」是独立的两张表。 -->
         <section class="section" id="runner-drill-section" hidden>
-          <!-- 卡分布明细：与上方「运行 / 排队时序」柱子联动，展示该时刻所选资源类型在各资源池 /
-               节点上的在册卡数、占用卡数与剩余卡数；节点级 5 分钟容量快照，Σ卡数＝下方「总卡数」列。 -->
-          <div class="table-panel" id="runner-card-panel">
-            <figcaption>
-              <div class="fig-split">
-                <div>
-                  <h3>卡分布明细</h3>
-                  <p id="runner-card-crumb"></p>
-                </div>
-              </div>
-            </figcaption>
-            <div class="q-scroll" id="runner-card-view">
-              <table class="qtable" id="runner-card-table">
-                <colgroup>
-                  <col style="width:22%">
-                  <col style="width:28%">
-                  <col style="width:16%">
-                  <col style="width:17%">
-                  <col style="width:17%">
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>资源池</th>
-                    <th>ip</th>
-                    <th class="num">卡数</th>
-                    <th class="num">占用卡数</th>
-                    <th class="num">剩余卡数</th>
-                  </tr>
-                </thead>
-                <tbody id="runner-card-body"></tbody>
-              </table>
-            </div>
-          </div>
           <div class="table-panel">
             <figcaption>
               <div class="fig-split">
                 <div>
-                  <h3>时刻任务明细</h3>
+                  <h3>时刻执行记录</h3>
                   <p id="runner-drill-crumb"></p>
                 </div>
                 <div class="drill-filters">
@@ -1477,43 +1491,63 @@
                       <option value="">全部社区</option>
                     </select>
                   </span>
+                  <span class="slot-select-wrap">
+                    <select class="slot-select drill-select" id="runner-drill-st" aria-label="按状态筛选">
+                      <option value="">全部状态</option>
+                      <option value="running">执行</option>
+                      <option value="queued">排队</option>
+                    </select>
+                  </span>
+                  <span class="slot-select-wrap">
+                    <select class="slot-select drill-select" id="runner-drill-rc" aria-label="按排队根因筛选">
+                      <option value="">全部根因</option>
+                      <option value="sched">调度异常</option>
+                      <option value="narrow">标签偏窄</option>
+                      <option value="lack">资源不足</option>
+                      <option value="notin">暂未接入</option>
+                      <option value="multi">多机非统一调度</option>
+                      <option value="na">不判定（-）</option>
+                    </select>
+                  </span>
                   <input class="slot-input drill-search" id="runner-drill-search" type="search"
-                         placeholder="搜索仓库 / 平台 / 流水线 / 任务名" aria-label="搜索仓库、平台、流水线或任务名" autocomplete="off">
+                         placeholder="搜索项目 / 仓库 / 平台 / 流水线 / 任务名 / 标签" aria-label="搜索项目、仓库、平台、流水线、任务名或标签" autocomplete="off">
                 </div>
               </div>
             </figcaption>
             <div class="q-scroll" id="runner-drill-view">
               <table class="qtable" id="runner-drill-table">
                 <colgroup>
+                  <col style="width:5.5%">
+                  <col style="width:8.5%">
+                  <col style="width:5.5%">
+                  <col style="width:10%">
+                  <col style="width:10.5%">
+                  <col style="width:9.5%">
+                  <col style="width:4.5%">
+                  <col style="width:8.5%">
                   <col style="width:8%">
-                  <col style="width:11%">
-                  <col style="width:7%">
-                  <col style="width:12%">
-                  <col style="width:12%">
-                  <col style="width:6%">
-                  <col style="width:6%">
-                  <col style="width:6%">
-                  <col style="width:6%">
                   <col style="width:8%">
-                  <col style="width:7%">
-                  <col style="width:7%">
+                  <col style="width:8%">
+                  <col style="width:4.5%">
+                  <col style="width:5%">
                   <col style="width:4%">
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>项目</th>
-                    <th>仓库</th>
-                    <th>平台</th>
-                    <th>流水线名</th>
-                    <th>任务名</th>
-                    <th class="num sortable" data-sort="r">运行任务<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="w">排队任务<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="p90">P90 排队<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="pmax">最大排队<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="total">总卡数<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="rc">占用卡数<span class="sort-arrow"></span></th>
-                    <th class="num sortable" data-sort="wc">申请卡数<span class="sort-arrow"></span></th>
-                    <th class="rd-arrow"></th>
+                    <th class="sortable" data-sort="proj">项目<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="repo">仓库<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="plat">平台<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="wf">流水线名<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="name">任务名<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="label">标签<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="st">状态<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="rc" title="可调度资源完全由联邦调度配置决定（标签=scaleSet → members+nodeSelector → 资源池+机型 → 在容量快照里按资源池名与资源类型找机器）。仅对排队中的实例判定，先标任务类型：buildkite / buildkitd 任务标「暂未接入」（还没接入联邦统一调度）；标签以 vllm / ascend 开头的标「多机非统一调度」（一个任务跨多机、由任务自身编排，不按单机标签判定）。这两种只标类型、不可点。其余再判三种根因：调度异常＝标签可达的机器（命中标签 rules）里有空闲充足的却仍在排队；标签偏窄＝标签可达的机器都装不下，但同机型在标签未覆盖的资源池里有空闲充足的机器（别的池子有卡、标签选不到）；资源不足＝标签可达的机器都装不下，同机型的其它池子也没有空闲充足的。标签没指定的机型不参与判定、弹窗也不展示。执行中 / 标签不在联邦配置里不判定（显示 -）；带随机后缀或作业 id 的动态标签先按 meta.labelRules 归一化到标准 scaleSet 再走同一套判定（弹窗会写明命中的规则与映射目标）。点击三种根因结论可查看该标签此刻的资源现况">排队根因<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="q">排队开始<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="s">开始执行<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="e">执行结束<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="wait">排队时长<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="exec">执行时长<span class="sort-arrow"></span></th>
+                    <th class="num sortable" data-sort="cards" title="执行中的实例记占用卡数，排队中的实例记申请卡数">占用/申请卡数<span class="sort-arrow"></span></th>
                   </tr>
                 </thead>
                 <tbody id="runner-drill-body"></tbody>
@@ -1620,6 +1654,9 @@
   </script>
   <!-- 速查表静态数据：由 tools/build_refdata.py 从 config/community_repos.json 生成 -->
   <script src="./js/refdata.js"></script>
+  <!-- 联邦调度器配置：由 tools/build_fedsched.py 从 config/fedsched/federation-*.yaml 生成，
+       看板「排队根因 / 标签资源现况」的可调度资源完全依赖这份配置 -->
+  <script src="./js/fedsched.js"></script>
   <script src="./js/gh_private.js"></script>
   <script src="./js/xlsx-mini.js"></script>
   <script src="./js/charts.js"></script>
