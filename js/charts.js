@@ -470,6 +470,40 @@
     return poolType(raw).chip;
   }
 
+  /* 资源池（集群）简称 → openLibing 官方资源池名，如 gy-001 → 昇腾统一资源池-gy001-910B。
+     映射由 tools/build_index.py 按节点 IP 交集算好放在 index.js 的 clusterPools；
+     没命中就原样返回简称。注意这里只处理「资源池」，机型短名走 poolShort，别混。 */
+  function clusterPoolName(cl) {
+    var m = (IDX && IDX.clusterPools) || {};
+    return m[cl] || cl || '';
+  }
+
+  /* 机型家族备注（芯片代号）：资源类型旁边的小字备注，如 Ascend 910B3 → A2B3。
+     没收录的机型（npu-32 等芯片未核实的）不标，避免编造。
+     注意：根因「标签资源现况」弹窗内不展示家族备注。 */
+  var MODEL_FAMILY = {
+    'Ascend 910 C': 'A3',
+    '910C-800I': 'A3',
+    '910C-800T': 'A3',
+    'Ascend 910B1': 'A2B1',
+    'Ascend 910B2': 'A2B2',
+    'Ascend 910B3': 'A2B3',
+    'Ascend 910B4': 'A2B4',
+    '910B3/910B4': 'A2B3/A2B4',
+    '300I duo': '310P',
+    'Ascend 950 PR': 'A5',
+    'Ascend 950 DT': 'A5'
+  };
+
+  function modelFamily(raw) {
+    return MODEL_FAMILY[String(raw || '')] || '';
+  }
+
+  function modelFamilyTag(raw) {
+    var f = modelFamily(raw);
+    return f ? '<span class="mdl-fam">' + esc(f) + '</span>' : '';
+  }
+
   /* ---------- 通用工具 ---------- */
   var instances = [];
   var mounted = [];   // 需要随顶部筛选重绘的图表：{ id, chart, build }
@@ -736,7 +770,7 @@
     html += '</tr></thead><tbody>';
     rows.forEach(function (r, ri) {
       html += '<tr><th class="mh-sticky mh-rowh" title="' + esc(r.name) + '">' +
-        esc(poolShort(r.name)) + '</th>';
+        esc(poolShort(r.name)) + modelFamilyTag(r.name) + '</th>';
       hours.forEach(function (hh) {
         var cap = mhCapOf(r, d.cov, hh);
         var used = r.byHour[hh] || 0;
@@ -901,7 +935,7 @@
     body.innerHTML =
       '<div class="mh-m-head">' +
         '<div class="mh-m-title">' + esc(poolShort(r.name)) + ' · ' + mhHm(h) + '–' + mhHm(h + 1) +
-          '<span>' + esc(mhPool || '全部资源池') + '</span></div>' +
+          '<span>' + esc(mhPool ? clusterPoolName(mhPool) : '全部资源池') + '</span></div>' +
         '<div class="mh-m-sub">' + esc(view.day) +
           ' · 容量 <b>' + mhNum(cap) + ' 卡时</b>' +
           ' · 已分配 <b>' + mhNum(used) + ' 卡时</b>（' + share(used) + '）' +
@@ -2366,7 +2400,7 @@
         }
         return '<tr' + (m.name === runnerModelSel ? ' class="is-sel"' : '') +
           ' data-model="' + esc(m.name) + '">' +
-          '<td>' + esc(m.name) + '</td>' +
+          '<td>' + esc(m.name) + modelFamilyTag(m.name) + '</td>' +
           '<td class="num">' + fmt(x.running) + '</td>' +
           '<td class="num">' + fmt(x.waiting) + '</td>' +
           '<td class="num">' + durText(x.avg) + '</td>' +
@@ -2827,7 +2861,9 @@
          所以「空闲充足」按单机剩余卡数判断，不能先按资源池汇总再比。
          行态：可达且充足 → 绿（能申请），不可达但充足 → 琥珀（有卡用不上），不足 → 红（装不下整实例）。排序：绿 → 琥珀 → 红。
        loose（暂未接入联邦 / 多机非统一调度，没有联邦配置上下文 ctx 为空）：
-         可调度资源池 / 资源类型显示「未知」（红色加粗）；配置资源池那一行改为只展示当前资源类型的剩余情况；
+         首行用红色加粗整句说明（暂未接入联邦：buildkite任务暂未接入联邦，调度方式未知，近期接入后更新；
+         多机非统一调度：多机调度属于业务方脚本调度，可调度资源池和资源类型未知，仅展示当前资源类型的剩余情况）；
+         下一行只展示当前资源类型的剩余情况；不展示「判定配置版本」；
          不展示「标签可达」列（6 列）；数据只列容量快照里当前资源类型（当前选中的资源类型 base.model）的全部机器；
          行态只有绿（单机剩余充足）/ 红（单机剩余不足）两色，排序绿 → 红。 */
     function openRcModal(row) {
@@ -2863,7 +2899,7 @@
           };
         });
         modelTxt = (lc.models || []).join(' / ') || '—';
-        poolTxt = (lc.pools || []).join(' / ') || '—';
+        poolTxt = (lc.pools || []).map(clusterPoolName).join(' / ') || '—';
       }
       nodes.sort(function (a, b) {
         return a.state - b.state ||
@@ -2872,7 +2908,7 @@
       });
       var rcRowsHtml = nodes.map(function (p) {
         return '<tr class="is-' + p.stateKey + '">' +
-          '<td><span class="rc-cl">' + esc(p.cl) + '</span></td>' +
+          '<td><span class="rc-cl">' + esc(clusterPoolName(p.cl)) + '</span></td>' +
           '<td>' + esc(p.model || '—') + '</td>' +
           '<td><span class="rc-ip">' + esc(p.ip || '—') + '</span></td>' +
           '<td class="num">' + fmt(p.total) + '</td>' +
@@ -2895,10 +2931,6 @@
           (lc.norm.note ? '<span class="rc-norm-note">' + esc(lc.norm.note) + '</span>' : '') +
           '</div>'
         : '';
-      /* 判定所用配置版本：按该实例开始排队时刻落到当时生效的版本（基线 = 版本机制启用前的本地配置） */
-      var verTxt = c.ver && c.ver.id
-        ? '<div class="mh-m-sub">判定配置版本 <b>' + esc(rcVerLabel(c.ver)) + '</b></div>'
-        : '';
       /* 配置资源池那一行：strict 展示联邦配置的成员池 / 指定机型；loose 只展示当前资源类型的剩余情况 */
       var subLine;
       if (loose) {
@@ -2907,16 +2939,19 @@
           nTot += p.total || 0; nFree += p.free || 0;
           if (p.enough) { nEnough++; }
         });
+        /* 暂未接入联邦（buildkite / buildkitd）与多机非统一调度（业务方脚本调度）都没有可依据的调度配置，整句红色加粗说明 */
+        var looseNote = c.key === 'notin'
+          ? 'buildkite任务暂未接入联邦，调度方式未知，近期接入后更新'
+          : '多机调度属于业务方脚本调度，可调度资源池和资源类型未知，仅展示当前资源类型的剩余情况';
         subLine =
-          '<div class="mh-m-sub">可调度资源池 <b class="rc-unknown">未知</b>' +
-            ' · 资源类型 <b class="rc-unknown">未知</b></div>' +
+          '<div class="mh-m-sub mh-m-warn"><b class="rc-unknown">' + esc(looseNote) + '</b></div>' +
           '<div class="mh-m-sub">当前资源类型剩余情况：<b>' + esc(curModel || '—') + '</b>' +
             ' · 共 <b>' + fmt(nodes.length) + '</b> 台 · 总卡 <b>' + fmt(nTot) + '</b> 张' +
             ' · 剩余 <b>' + fmt(nFree) + '</b> 张 · 单机充足 <b>' + fmt(nEnough) + '</b> 台</div>';
       } else {
-        subLine = '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b>' +
-            ' · 机型 <b>' + esc(modelTxt) + '</b>' +
-          '</div>';
+        /* 配置资源池与机型分两行展示，池名多时避免挤成一行 */
+        subLine = '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b></div>' +
+          '<div class="mh-m-sub">机型 <b>' + esc(modelTxt) + '</b></div>';
       }
       var emptyTxt = loose
         ? '该时刻容量快照里没有资源类型「' + esc(curModel || '—') + '」的机器'
@@ -2933,7 +2968,6 @@
             '<span class="rc-pill rc-pill--' + verdictCls + '">' + esc(c.text) + '</span>' +
             '<span class="mh-m-req">申请 <b>' + fmt(c.per) + ' 卡</b> / 单机</span></div>' +
           normTxt +
-          verTxt +
           subLine +
         '</div>' +
         '<div class="mh-m-scroll rc-scroll">' +
@@ -3391,7 +3425,7 @@
         var ovTxt = r.overallHours > 0 ? r.overallHours.toFixed(1) + ' h' : '—';
         var sgTxt = r.singleHours > 0 ? r.singleHours.toFixed(1) + ' h' : '—';
         var head = '<tr class="peak-row' + (open ? ' is-open' : '') + '" data-model="' + esc(r.name) + '">' +
-          '<td class="peak-mdl">' + esc(r.name) + '</td>' +
+          '<td class="peak-mdl">' + esc(r.name) + modelFamilyTag(r.name) + '</td>' +
           '<td class="num"><span class="peak-val' + (r.overallHours ? '' : ' is-zero') + '">' + ovTxt + '</span>' +
             '<div class="peak-bar"><i style="width:' + barW(r.overallHours) + '%"></i></div></td>' +
           '<td class="num"><span class="peak-val' + (r.singleHours ? '' : ' is-zero') + '">' + sgTxt + '</span>' +
@@ -3892,7 +3926,7 @@
       CAP_MODELS.forEach(function (n) {
         var o = document.createElement('option');
         o.value = n;
-        o.textContent = n;
+        o.textContent = n + (modelFamily(n) ? '（' + modelFamily(n) + '）' : '');
         sel.appendChild(o);
       });
       cap5minPick = CAP_MODELS[0] || '全部';
@@ -3922,7 +3956,7 @@
         seen[n] = 1;
         var o = document.createElement('option');
         o.value = n;
-        o.textContent = n;
+        o.textContent = clusterPoolName(n);
         sel.appendChild(o);
       });
       if (mhPool && !seen[mhPool]) { mhPool = ''; }
@@ -4093,7 +4127,7 @@
           ph += '<tr>';
           if (i === 0) {
             ph += '<th class="ref-pool" rowspan="' + p.models.length + '">' +
-              esc(p.name) + '<span class="ref-pool__sum">' + fmt(p.total) + ' 卡</span></th>';
+              esc(clusterPoolName(p.name)) + '<span class="ref-pool__sum">' + fmt(p.total) + ' 卡</span></th>';
           }
           ph += '<td class="ref-model">' + esc(m.name) + '</td>' +
             '<td class="num">' + fmt(m.cards) + '</td></tr>';

@@ -1037,8 +1037,8 @@
     /* 两种任务类型标记（不按联邦配置判根因、但同样可点开「标签资源现况」弹窗，loose 口径）：暂未接入联邦＝蓝灰（buildkite / buildkitd 任务）；多机非统一调度＝紫（vllm / ascend 前缀标签） */
     .rc-pill--notin { background: #EDF2FA; color: #35507A; }
     .rc-pill--multi { background: #F1EDFB; color: #5B3EA8; }
-    /* 弹窗里 loose 口径的「未知」：可调度资源池 / 资源类型没有联邦配置可依据，红色加粗提示 */
-    .mh-m-sub b.rc-unknown { color: var(--danger); font-weight: 700; }
+    /* 弹窗里 loose 口径（暂未接入联邦 / 多机非统一调度）的说明句：没有联邦配置可依据，整句红色加粗提示 */
+    .mh-m-sub b.rc-unknown, .mh-m-sub.mh-m-warn b { color: var(--danger); font-weight: 700; }
     #runner-drill-table td.rd-rc, #runner-drill-table th[data-sort="rc"] { white-space: nowrap; }
     #runner-drill-table button.rc-pill {
       border: 0; font-family: inherit; cursor: pointer;
@@ -1062,6 +1062,8 @@
     .rc-table th.num, .rc-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
     .rc-table td.num { font-family: var(--font-mono); color: var(--page-text); }
     .rc-table .rc-cl { font-family: var(--font-mono); font-weight: 600; color: var(--page-text); }
+    /* 资源池列改为 openLibing 官方池名（较长）：允许折行，别把弹窗表格撑横 */
+    .rc-table tbody td .rc-cl { display: block; max-width: 220px; white-space: normal; word-break: break-word; line-height: 1.35; }
     .rc-table .rc-ip { font-family: var(--font-mono); font-size: 12px; color: var(--page-text-secondary); font-variant-numeric: tabular-nums; }
     .rc-table tbody tr.is-ok > td:first-child { box-shadow: inset 3px 0 0 #34A853; }
     .rc-table tbody tr.is-warn > td:first-child { box-shadow: inset 3px 0 0 #FAAD14; }
@@ -1108,6 +1110,15 @@
     .qtable--peak tbody tr.peak-detail { cursor: default; }
     .qtable--peak tbody tr.peak-detail:hover { background: transparent; }
     .peak-mdl { font-weight: 600; }
+    /* 机型家族备注（芯片代号，如 A2B3）：跟在资源类型名后的小字；根因弹窗内不出现 */
+    .mdl-fam {
+      margin-left: 5px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.2px;
+      color: var(--page-text-muted);
+    }
     .peak-val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; }
     .peak-val.is-zero { color: var(--page-text-muted); font-weight: 400; }
     .peak-bar { height: 3px; border-radius: var(--radius-pill); background: var(--page-surface-muted); margin-top: 5px; overflow: hidden; }
