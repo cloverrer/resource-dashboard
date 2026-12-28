@@ -3107,10 +3107,13 @@
           axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(11,18,32,0.06)' } },
           formatter: function (ps) {
             var idx = ps[0].dataIndex;
+            /* cards5 是按 5 分钟桶存的全天容量快照（288 项），粗粒度柱的 dataIndex 不是桶下标，
+               要按该柱覆盖的起始桶 b0 去取，否则总卡数会取到不相干时刻的快照 */
+            var bIdx = d.b0 ? d.b0[idx] : idx;
             var used = d.c[idx], queued = d.q[idx];
             /* 总卡数取该时刻的容量快照（掉卡时小于全天在册数）；没有快照时回落到全天在册数 */
-            var total = (d.cards5 && d.cards5[idx] > 0)
-              ? Math.round(d.cards5[idx]) : Math.round(d.denom);
+            var total = (d.cards5 && d.cards5[bIdx] > 0)
+              ? Math.round(d.cards5[bIdx]) : Math.round(d.denom);
             var free = Math.max(0, total - used);
             var dot = function (color) {
               return '<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:' +
