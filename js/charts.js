@@ -2124,33 +2124,49 @@
     function hourText(h) { return h >= 24 ? '24:00' : pad(h) + ':00'; }
 
     /* 把 288 桶的 5 分钟序列按当前「粒度 × 区间」聚合，返回
-     * { labels, nr, nw, b0, b1, cfg, interval }。
-     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：运行 / 排队 Job 数取自归档
-     * runner.models[] 的 r5 / w5（每个 5 分钟桶是该时刻仍在运行 / 仍在排队的 Job 数，一个实例 = 一个 Job，
-     * 不再按任务名聚合）。
+     * { labels, pc, pq, c, q, denom, b0, b1, cfg, interval }。
+     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：占用 / 申请卡数取自归档
+     * runner.models[] 的 rc5 / wc5，每个 5 分钟桶就是该时段内申请卡数之和（整数，无小数）。
      * 15 / 30 分钟粒度只取时段起点那个 5 分钟桶的瞬时值，不做区间平均——回填数据还原不出
-     * 真实执行时长，逐桶平均只会造出「半个 Job」这种无意义的小数；每个粒度都是一个精确时刻。
-     * nr / nw 为该时刻运行 / 排队 Job 数；
+     * 真实执行时长，逐桶平均只会造出「半张卡」这种无意义的小数；每个粒度都是一个精确时刻。
+     * pc / pq 是「占该作用域在册总卡数 denom 的百分比」，两段堆叠之和允许超过 100%；
+     * c / q 为原始整数卡数，nr / nw 为该时刻运行 / 排队 Job 数（供 tooltip 展示，一个实例 = 一个 Job），
      * b0/b1 记每根柱覆盖的 5 分钟桶下标，供点击下钻反查。 */
     function runnerSeriesData(st) {
       var models = runnerModels(st);
       var sel = models.filter(function (m) { return m.name === runnerModelSel; });
-      var fullR = [], fullW = [], i;
-      for (i = 0; i < BUCKETS5; i++) { fullR.push(0); fullW.push(0); }
+      var fullC = [], fullQ = [], fullR = [], fullW = [], i;
+      for (i = 0; i < BUCKETS5; i++) { fullC.push(0); fullQ.push(0); fullR.push(0); fullW.push(0); }
       sel.forEach(function (m) {
+        var cc = decode5(m.rc5), qq = decode5(m.wc5);
         var rr = decode5(m.r5), ww = decode5(m.w5);
         for (i = 0; i < BUCKETS5; i++) {
+          fullC[i] += cc[i]; fullQ[i] += qq[i];
           fullR[i] += rr[i]; fullW[i] += ww[i];
         }
       });
+      /* 分母 = 当前选中车型的在册卡数 */
+      var reg = runnerRegCards(st), denom = 0;
+      sel.forEach(function (m) { denom += (reg[m.name] || 0); });
+      /* 该时刻的具体在册卡数（容量快照）：掉卡会让它小于全天在册数。
+         100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。 */
+      var capS = cap5minOf(days[st.day]);
+      var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
+      var cards5 = [];
+      for (i = 0; i < BUCKETS5; i++) {
+        if (!capCards) { cards5.push(denom); continue; }
+        var fi = cap5minFrameOf(capS, i);
+        cards5.push(fi >= 0 ? (capCards[fi] || 0) : 0);
+      }
       var cfg = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
       var start = Math.max(0, Math.min(23, st.start)) * 12;
       var end = Math.max(1, Math.min(24, st.end)) * 12;
       if (end <= start) { end = Math.min(BUCKETS5, start + 12); }
-      var labels = [], nr = [], nw = [], b0 = [], b1 = [], j;
+      var labels = [], c = [], q = [], nr = [], nw = [], b0 = [], b1 = [], j;
       if (cfg.group <= 1) {
         for (i = start; i < end; i++) {
           labels.push(BUCKET_LABELS5[i]);
+          c.push(fullC[i]); q.push(fullQ[i]);
           nr.push(fullR[i]); nw.push(fullW[i]);
           b0.push(i); b1.push(i + 1);
         }
@@ -2158,14 +2174,21 @@
         for (i = start; i < end; i += cfg.group) {
           j = Math.min(end, i + cfg.group);
           labels.push(BUCKET_LABELS5[i]);
-          /* 取时段起点这一刻的瞬时 Job 数，不做区间平均（见上方口径说明） */
+          /* 取时段起点这一刻的瞬时卡数，不做区间平均（见上方口径说明） */
+          c.push(fullC[i]); q.push(fullQ[i]);
           nr.push(fullR[i]); nw.push(fullW[i]);
           b0.push(i); b1.push(j);
         }
       }
+      function asPct(arr) {
+        return arr.map(function (v) {
+          return denom > 0 ? Math.round(v / denom * 1000) / 10 : 0;
+        });
+      }
       /* x 轴刻度自适应稀疏：控制在约 12 个以内，区间短时全部显示 */
       var interval = labels.length <= 12 ? 0 : Math.ceil(labels.length / 12) - 1;
-      return { labels: labels, nr: nr, nw: nw,
+      return { labels: labels, c: c, q: q, nr: nr, nw: nw,
+               pc: asPct(c), pq: asPct(q), denom: denom, cards5: cards5,
                b0: b0, b1: b1, cfg: cfg, interval: interval };
     }
 
@@ -2196,8 +2219,8 @@
       runnerModelSel = rows[0].m.name;
     }
 
-    /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：用于汇总表
-     * 「总卡数」列（时序图已改为 Job 数口径，不再用它做比例分母）。 */
+    /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：既是汇总表
+     * 「总卡数」列，也是时序图算「占在册卡数」比例时的分母基准。 */
     function runnerRegCards(st) {
       var reg = {};
       clustersOf(days[st.day]).forEach(function (c) {
@@ -3056,10 +3079,10 @@
       }
     }
 
-    /* 运行 / 排队时序：所选资源类型逐时刻「运行 / 排队 Job 数」的堆叠柱。
-     * 口径与 runnerSeriesData 一致：取归档 runner.models[] 的 r5 / w5，一个实例 = 一个 Job，
-     * 不再按任务名聚合、也不再换算成卡数占比；下段＝运行 Job 数（青绿），上段＝排队 Job 数（琥珀黄）。
-     * tooltip 只给运行 / 排队 Job 数。柱子点击见 ensureRunnerCharts 里绑定的下钻（同一根再点一次收起明细）。 */
+    /* 运行 / 排队时序：所选资源类型逐 5 分钟「占在册卡数」的堆叠柱。
+     * 下段＝已占用卡数占比（青绿），上段＝排队申请卡数占比（琥珀黄），两段之和允许超过 100%；
+     * 100% 处画一条参考线。tooltip 给总卡数、已分配（Job 数/卡数）、未分配、排队申请（Job 数/卡数）及占比。
+     * 柱子点击见 ensureRunnerCharts 里绑定的下钻（同一根再点一次收起明细）。 */
     function runnerSeriesOption(st) {
       var d = runnerSeriesData(st);
       RUNNER_SDATA = d;
@@ -3068,7 +3091,7 @@
         textStyle: { fontFamily: FONT, color: C.ink },
         grid: { left: 8, right: 16, top: 30, bottom: 24, containLabel: true },
         legend: {
-          data: ['运行 Job 数', '排队 Job 数'], right: 0, top: 0,
+          data: ['已占用卡数', '排队申请卡数'], right: 0, top: 0,
           itemWidth: 12, itemHeight: 8,
           textStyle: { color: C.label, fontSize: 11 }
         },
@@ -3084,13 +3107,25 @@
           axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(11,18,32,0.06)' } },
           formatter: function (ps) {
             var idx = ps[0].dataIndex;
+            var used = d.c[idx], queued = d.q[idx];
+            /* 总卡数取该时刻的容量快照（掉卡时小于全天在册数）；没有快照时回落到全天在册数 */
+            var total = (d.cards5 && d.cards5[idx] > 0)
+              ? Math.round(d.cards5[idx]) : Math.round(d.denom);
+            var free = Math.max(0, total - used);
             var dot = function (color) {
               return '<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:' +
                 color + ';margin-right:6px;vertical-align:middle"></i>';
             };
+            var pctOf = function (v) {
+              return d.denom > 0 ? (Math.round(v / d.denom * 1000) / 10) + '%' : '0%';
+            };
             var s = '<b>' + (d.labels[idx] || ps[0].axisValue) + '</b>';
-            s += '<br>' + dot(C.series3) + '运行 Job 数：' + fmt(d.nr[idx]) + ' 个';
-            s += '<br>' + dot(C.warning) + '排队 Job 数：' + fmt(d.nw[idx]) + ' 个';
+            s += '<br>总卡数：' + fmt(total) + ' 张';
+            s += '<br>' + dot(C.series3) + '已分配资源：' + fmt(d.nr[idx]) + ' 个 Job · ' +
+                 fmt(used) + ' 张卡（' + pctOf(used) + '）';
+            s += '<br>' + dot('#94A3B8') + '未分配资源：' + fmt(free) + ' 张卡（' + pctOf(free) + '）';
+            s += '<br>' + dot(C.warning) + '排队申请资源：' + fmt(d.nw[idx]) + ' 个 Job · ' +
+                 fmt(queued) + ' 张卡（' + pctOf(queued) + '）';
             return s;
           }
         },
@@ -3101,24 +3136,34 @@
           axisLabel: { color: C.label, fontSize: 10, interval: d.interval }
         },
         yAxis: {
-          type: 'value', name: 'Job 数', minInterval: 1,
+          type: 'value', name: '占在册卡数',
           nameTextStyle: { color: C.label, fontSize: 10 },
           axisLine: { show: false }, axisTick: { show: false },
-          axisLabel: { color: C.label, fontSize: 10, formatter: '{value}' },
+          axisLabel: { color: C.label, fontSize: 10, formatter: '{value}%' },
           splitLine: { lineStyle: { color: C.grid, type: 'dashed' } }
         },
         series: [
           {
-            name: '运行 Job 数', type: 'bar', stack: 'job',
+            name: '已占用卡数', type: 'bar', stack: 'total',
             barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
             itemStyle: { color: C.series3 },
-            data: d.nr
+            data: d.pc,
+            markLine: {
+              silent: true, symbol: 'none',
+              lineStyle: { color: C.label, type: 'dashed', width: 1 },
+              label: {
+                position: 'insideEndTop', formatter: '在册 100%',
+                color: C.label, fontSize: 10,
+                backgroundColor: 'rgba(255,255,255,0.92)', padding: [2, 4], borderRadius: 2
+              },
+              data: [{ yAxis: 100 }]
+            }
           },
           {
-            name: '排队 Job 数', type: 'bar', stack: 'job',
+            name: '排队申请卡数', type: 'bar', stack: 'total',
             barMaxWidth: d.cfg.barMax, barCategoryGap: '12%',
             itemStyle: { color: C.warning },
-            data: d.nw
+            data: d.pq
           }
         ]
       };
