@@ -2739,7 +2739,8 @@
           return { key: 'notin', text: '暂未接入联邦', rank: 3,
             tip: 'buildkite / buildkitd 任务：暂未接入联邦统一调度，不按联邦配置判定排队根因' };
         }
-        if (ll.indexOf('vllm') === 0 || ll.indexOf('ascend') === 0) {
+        if (ll.indexOf('vllm') === 0 || ll.indexOf('ascend') === 0 ||
+            nl.indexOf('vllm') === 0 || nl.indexOf('ascend') === 0) {
           return { key: 'multi', text: '多机非统一调度', rank: 4,
             tip: 'vllm / ascend 前缀标签：多机非统一调度，不按单机标签判定排队根因' };
         }
@@ -2893,7 +2894,7 @@
           '<td>' + platTag(x.plat) + '</td>' +
           '<td title="' + esc(x.wf) + '">' + esc(x.wf || '—') + '</td>' +
           '<td>' + nameCell(x) + '</td>' +
-          '<td class="rd-label" title="' + esc(labelTitle(x)) + '">' + esc(x.label || '—') + '</td>' +
+          '<td class="rd-label" title="' + esc(labelTitle(x)) + '">' + esc(x.label || '-') + '</td>' +
           '<td><span class="rd-st ' + s + '">' + INST_ST_TEXT[s] + '</span></td>' +
           '<td class="rd-rc">' + rcCell(x, idx) + '</td>' +
           '<td>' + qTxt + '</td>' +
@@ -3025,9 +3026,10 @@
           '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b></div>' +
           '<div class="mh-m-sub">机型 <b>' + esc(modelTxt) + '</b></div>';
       }
+      var labTxt = c.label || '-';
       var emptyTxt = loose
         ? '该时刻容量快照里没有资源类型「' + esc(modelName(curModel) || '—') + '」的机器'
-        : '该时刻标签「' + esc(c.label) + '」的机型（' + esc(modelTxt) + '）在容量快照里没有机器';
+        : '该时刻标签「' + esc(labTxt) + '」的机型（' + esc(modelTxt) + '）在容量快照里没有机器';
       var legendHtml = loose
         ? '<span><i style="background:#34A853"></i>该机空闲充足（装得下整实例）</span>' +
           '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>'
@@ -3036,7 +3038,7 @@
           '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>';
       body.innerHTML =
         '<div class="mh-m-head">' +
-          '<div class="mh-m-title">' + esc(c.label) + '（' + esc(base.day) + ' ' + esc(base.at) + '）' +
+          '<div class="mh-m-title">' + esc(labTxt) + '（' + esc(base.day) + ' ' + esc(base.at) + '）' +
             '<span class="rc-pill rc-pill--' + verdictCls + '">' + esc(c.text) + '</span>' +
             '<span class="mh-m-req">申请 <b>' + fmt(c.per) + ' 卡</b> / 单机</span></div>' +
           normTxt +
