@@ -2982,8 +2982,10 @@
             ' · 共 <b>' + fmt(nodes.length) + '</b> 台 · 总卡 <b>' + fmt(nTot) + '</b> 张' +
             ' · 剩余 <b>' + fmt(nFree) + '</b> 张 · 单机充足 <b>' + fmt(nEnough) + '</b> 台</div>';
       } else {
-        /* 配置资源池与机型分两行展示，池名多时避免挤成一行 */
-        subLine = '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b></div>' +
+        /* 配置资源池与机型分两行展示，池名多时避免挤成一行；
+           这三种根因（调度异常 / 标签偏窄 / 资源不足）能查到联邦配置，先红色加粗说明数据来源 */
+        subLine = '<div class="mh-m-sub mh-m-warn"><b class="rc-unknown">以下配置资源池和机型数据均来自联邦调度配置文件</b></div>' +
+          '<div class="mh-m-sub">配置资源池 <b>' + esc(poolTxt) + '</b></div>' +
           '<div class="mh-m-sub">机型 <b>' + esc(modelTxt) + '</b></div>';
       }
       var emptyTxt = loose
