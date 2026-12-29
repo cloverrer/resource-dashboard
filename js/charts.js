@@ -2739,8 +2739,7 @@
           return { key: 'notin', text: '暂未接入联邦', rank: 3,
             tip: 'buildkite / buildkitd 任务：暂未接入联邦统一调度，不按联邦配置判定排队根因' };
         }
-        if (ll.indexOf('vllm') === 0 || ll.indexOf('ascend') === 0 ||
-            nl.indexOf('vllm') === 0 || nl.indexOf('ascend') === 0) {
+        if (ll.indexOf('vllm') === 0 || ll.indexOf('ascend') === 0) {
           return { key: 'multi', text: '多机非统一调度', rank: 4,
             tip: 'vllm / ascend 前缀标签：多机非统一调度，不按单机标签判定排队根因' };
         }
