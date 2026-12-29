@@ -1119,6 +1119,12 @@
       letter-spacing: 0.2px;
       color: var(--page-text-muted);
     }
+    /* 机型带 hover 备注（如 Ascend 950 PR/DT）：虚线下划 + 帮助光标，提示可悬停查看 */
+    .mdl-note {
+      cursor: help;
+      text-decoration: underline dotted var(--page-text-muted);
+      text-underline-offset: 3px;
+    }
     .peak-val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; }
     .peak-val.is-zero { color: var(--page-text-muted); font-weight: 400; }
     .peak-bar { height: 3px; border-radius: var(--radius-pill); background: var(--page-surface-muted); margin-top: 5px; overflow: hidden; }

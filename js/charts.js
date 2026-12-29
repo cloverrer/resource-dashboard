@@ -514,6 +514,32 @@
     return f ? '<span class="mdl-fam">' + esc(f) + '</span>' : '';
   }
 
+  /* 机型补充说明：hover 时用原生 title 出 tooltip。
+     目前只有 npu-32（展示名 Ascend 950 PR/DT）需要说明数据口径。 */
+  var MODEL_NOTE = {
+    'npu-32': 'openLiBing 侧未纳管，属实验室自测机器，未参与统一调度'
+  };
+  function modelNote(raw) {
+    return MODEL_NOTE[String(raw || '')] || '';
+  }
+  /* 拼到 <td>/<th> 上的 class + title 片段（无备注返回空串） */
+  function modelNoteAttr(raw) {
+    var n = modelNote(raw);
+    return n ? ' title="' + esc(n) + '"' : '';
+  }
+  /* 挂在任意元素上的 title 备注（如 setText 之后补 title） */
+  function applyModelNote(el, raw) {
+    if (!el) { return; }
+    var n = modelNote(raw);
+    if (n) {
+      el.title = n;
+      el.classList.add('mdl-note');
+    } else {
+      el.removeAttribute('title');
+      el.classList.remove('mdl-note');
+    }
+  }
+
   /* ---------- 通用工具 ---------- */
   var instances = [];
   var mounted = [];   // 需要随顶部筛选重绘的图表：{ id, chart, build }
@@ -779,7 +805,8 @@
     });
     html += '</tr></thead><tbody>';
     rows.forEach(function (r, ri) {
-      html += '<tr><th class="mh-sticky mh-rowh" title="' + esc(modelName(r.name)) + '">' +
+      html += '<tr><th class="mh-sticky mh-rowh' + (modelNote(r.name) ? ' mdl-note' : '') +
+        '" title="' + esc(modelNote(r.name) || modelName(r.name)) + '">' +
         esc(poolShort(r.name)) + modelFamilyTag(r.name) + '</th>';
       hours.forEach(function (hh) {
         var cap = mhCapOf(r, d.cov, hh);
@@ -1454,6 +1481,9 @@
       }
       return '<div style="margin-bottom:4px;font-size:11px;color:' + C.label + '">' +
         esc(times[idx]) + ' · ' + esc(short(m.name)) + '</div>' +
+        (modelNote(m.name)
+          ? '<div style="margin:-2px 0 5px;font-size:11px;color:' + C.label + '">' + esc(modelNote(m.name)) + '</div>'
+          : '') +
         '<table style="border-collapse:collapse;font-size:12px;line-height:18px;' +
         'font-family:' + FONT + ';">' + html + '</table>';
     };
@@ -2433,7 +2463,8 @@
         }
         return '<tr' + (m.name === runnerModelSel ? ' class="is-sel"' : '') +
           ' data-model="' + esc(m.name) + '">' +
-          '<td>' + esc(modelName(m.name)) + modelFamilyTag(m.name) + '</td>' +
+          '<td' + (modelNote(m.name) ? ' class="mdl-note"' : '') + modelNoteAttr(m.name) + '>' +
+            esc(modelName(m.name)) + modelFamilyTag(m.name) + '</td>' +
           '<td class="num">' + fmt(x.running) + '</td>' +
           '<td class="num">' + fmt(x.waiting) + '</td>' +
           '<td class="num">' + durText(x.avg) + '</td>' +
@@ -2978,7 +3009,9 @@
           : '多机调度属于业务方脚本调度，可调度资源池和资源类型未知，仅展示当前资源类型的剩余情况';
         subLine =
           '<div class="mh-m-sub mh-m-warn"><b class="rc-unknown">' + esc(looseNote) + '</b></div>' +
-          '<div class="mh-m-sub">当前资源类型剩余情况：<b>' + esc(modelName(curModel) || '—') + '</b>' +
+          '<div class="mh-m-sub">当前资源类型剩余情况：<b' +
+            (modelNote(curModel) ? ' class="mdl-note" title="' + esc(modelNote(curModel)) + '"' : '') + '>' +
+            esc(modelName(curModel) || '—') + '</b>' +
             ' · 共 <b>' + fmt(nodes.length) + '</b> 台 · 总卡 <b>' + fmt(nTot) + '</b> 张' +
             ' · 剩余 <b>' + fmt(nFree) + '</b> 张 · 单机充足 <b>' + fmt(nEnough) + '</b> 台</div>';
       } else {
@@ -3202,6 +3235,7 @@
         : (hourText(st.start) + '–' + hourText(st.end));
       setText('range-runner', day + ' ' + span + ' · ' + sc.gran);
       setText('runner-scope-label', modelName(runnerModelSel) || '—');
+      applyModelNote(document.getElementById('runner-scope-label'), runnerModelSel);
       ensureRunnerCharts();
       if (runnerCharts.series) { runnerCharts.series.setOption(runnerSeriesOption(st), true); }
       runnerApplyView(st);
@@ -3485,7 +3519,8 @@
         var ovTxt = r.overallHours > 0 ? r.overallHours.toFixed(1) + ' h' : '—';
         var sgTxt = r.singleHours > 0 ? r.singleHours.toFixed(1) + ' h' : '—';
         var head = '<tr class="peak-row' + (open ? ' is-open' : '') + '" data-model="' + esc(r.name) + '">' +
-          '<td class="peak-mdl">' + esc(modelName(r.name)) + modelFamilyTag(r.name) + '</td>' +
+          '<td class="peak-mdl' + (modelNote(r.name) ? ' mdl-note' : '') + '"' + modelNoteAttr(r.name) + '>' +
+            esc(modelName(r.name)) + modelFamilyTag(r.name) + '</td>' +
           '<td class="num"><span class="peak-val' + (r.overallHours ? '' : ' is-zero') + '">' + ovTxt + '</span>' +
             '<div class="peak-bar"><i style="width:' + barW(r.overallHours) + '%"></i></div></td>' +
           '<td class="num"><span class="peak-val' + (r.singleHours ? '' : ' is-zero') + '">' + sgTxt + '</span>' +
@@ -3987,6 +4022,7 @@
         var o = document.createElement('option');
         o.value = n;
         o.textContent = modelName(n) + (modelFamily(n) ? '（' + modelFamily(n) + '）' : '');
+        if (modelNote(n)) { o.title = modelNote(n); }
         sel.appendChild(o);
       });
       cap5minPick = CAP_MODELS[0] || '全部';
@@ -4189,7 +4225,8 @@
             ph += '<th class="ref-pool" rowspan="' + p.models.length + '">' +
               esc(clusterPoolName(p.name)) + '<span class="ref-pool__sum">' + fmt(p.total) + ' 卡</span></th>';
           }
-          ph += '<td class="ref-model">' + esc(modelName(m.name)) + '</td>' +
+          ph += '<td class="ref-model' + (modelNote(m.name) ? ' mdl-note' : '') + '"' + modelNoteAttr(m.name) + '>' +
+            esc(modelName(m.name)) + '</td>' +
             '<td class="num">' + fmt(m.cards) + '</td></tr>';
         });
       });
