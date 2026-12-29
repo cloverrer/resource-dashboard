@@ -453,7 +453,7 @@
       product: 'Atlas 800T A2 / 900 A2 PoD / 200T A2 Box16', est: true
     },
     'npu-32': {
-      chip: 'Ascend 950 PR/DT', detail: 'Ascend 950 PR/DT（基础设施叫法 npu-32，业务口径归到 950 PR/DT）',
+      chip: '950 PR/DT', detail: 'Ascend 950 PR/DT（基础设施叫法 npu-32，业务口径归到 950 PR/DT）',
       product: 'Atlas 350 PCIe 卡 / 950 SuperPoD（待核）', est: true
     }
   };
@@ -473,7 +473,7 @@
     return MODEL_LABEL[s] || s;
   }
 
-  /* 坐标轴上的短名：直接用型号，如 910C / 910B3 / 300I duo / 910B3/910B4 / Ascend 950 PR/DT */
+  /* 坐标轴上的短名：直接用型号，如 910C / 910B3 / 300I duo / 910B3/910B4 / 950 PR/DT */
   function poolShort(raw) {
     return poolType(raw).chip;
   }
@@ -515,7 +515,7 @@
   }
 
   /* 机型补充说明：hover 时用原生 title 出 tooltip。
-     目前只有 npu-32（展示名 Ascend 950 PR/DT）需要说明数据口径。 */
+     目前只有 npu-32（表里短名 950 PR/DT）需要说明数据口径。 */
   var MODEL_NOTE = {
     'npu-32': 'openLiBing 侧未纳管，属实验室自测机器，未参与统一调度'
   };
@@ -787,7 +787,11 @@
       return;
     }
     var d = mhDataOf(day);
+    /* 行序：按简称排序，npu-32（950 PR/DT）固定放最后一行 */
     var rows = d.rows.slice().sort(function (x, y) {
+      var lx = x.name === 'npu-32' ? 1 : 0;
+      var ly = y.name === 'npu-32' ? 1 : 0;
+      if (lx !== ly) { return lx - ly; }
       return poolShort(x.name).localeCompare(poolShort(y.name));
     });
     if (!rows.length) {

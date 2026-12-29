@@ -629,7 +629,9 @@
       color: var(--page-text-muted);
     }
     .mh-wrap {
-      overflow: auto;
+      /* 表格按容器宽度等分 24 个小时列，不出现横向滚动条；只有纵向滚动 */
+      overflow-x: hidden;
+      overflow-y: auto;
       max-height: 520px;
       border: 1px solid var(--page-border);
       border-radius: var(--radius-md);
@@ -637,7 +639,8 @@
     .mh-table {
       border-collapse: separate;
       border-spacing: 0;
-      min-width: 100%;
+      width: 100%;
+      table-layout: fixed;
     }
     .mh-table th,
     .mh-table td {
@@ -658,34 +661,40 @@
       position: sticky;
       left: 0;
       z-index: 3;
-      min-width: 96px;
+      width: 104px;
       padding-left: 10px;
+      padding-right: 4px;
       text-align: left;
-      white-space: nowrap;
+      white-space: normal;
+      line-height: 1.3;
       background: var(--page-bg);
       font-size: 12px;
       font-weight: 600;
       color: var(--page-text-secondary);
     }
     .mh-table thead .mh-rowh { z-index: 4; }
-    .mh-cell {
-      min-width: 70px;
+    .mh-table .mh-cell {
+      padding: 5px 1px;
+      overflow: hidden;
       cursor: pointer;
       font-family: var(--font-mono);
       line-height: 1.3;
       color: var(--ink);
     }
-    .mh-cell b { font-size: 12px; font-weight: 700; }
+    /* 字号随窗口宽度收缩，保证 24 列在 80% 内容区内放得下 */
+    .mh-cell b { font-size: clamp(8.5px, calc(0.66vw - 1px), 12px); font-weight: 700; }
     .mh-cell .mh-n {
       display: block;
-      font-size: 10px;
+      font-size: clamp(7px, calc(0.55vw - 1px), 10px);
       color: var(--page-text-muted);
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
-    .mh-cell--hot { color: #fff; }
-    .mh-cell--hot .mh-n { color: rgba(255, 255, 255, 0.82); }
+    .mh-table td.mh-cell--hot { color: #fff; }
+    .mh-table td.mh-cell--hot .mh-n { color: rgba(255, 255, 255, 0.82); }
     .mh-cell:hover { box-shadow: inset 0 0 0 2px var(--page-brand); }
-    .mh-cell--hot:hover { box-shadow: inset 0 0 0 2px #fff; }
-    .mh-cell--na {
+    .mh-table td.mh-cell--hot:hover { box-shadow: inset 0 0 0 2px #fff; }
+    .mh-table td.mh-cell--na {
       cursor: default;
       color: var(--page-text-disabled);
     }
@@ -1119,7 +1128,7 @@
       letter-spacing: 0.2px;
       color: var(--page-text-muted);
     }
-    /* 机型带 hover 备注（如 Ascend 950 PR/DT）：虚线下划 + 帮助光标，提示可悬停查看 */
+    /* 机型带 hover 备注（如 950 PR/DT）：虚线下划 + 帮助光标，提示可悬停查看 */
     .mdl-note {
       cursor: help;
       text-decoration: underline dotted var(--page-text-muted);
