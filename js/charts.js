@@ -517,7 +517,7 @@
   /* 机型补充说明：hover 时用原生 title 出 tooltip。
      目前只有 npu-32（表里短名 950 PR/DT）需要说明数据口径。 */
   var MODEL_NOTE = {
-    'npu-32': 'openLiBing 侧未纳管，属实验室自测机器，未参与统一调度'
+    'npu-32': 'openLiBing侧未纳管，未知具体机型，未参与统一调度'
   };
   function modelNote(raw) {
     return MODEL_NOTE[String(raw || '')] || '';
