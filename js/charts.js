@@ -2878,17 +2878,19 @@
         return true;
       });
       function stRank(s) { return s === 'running' ? 0 : 1; }
-      /* IP 排序键：四段补零后比较（192.168.0.9 排在 192.168.0.10 前面）；空 IP / 解析不了排最后 */
+      /* IP 排序键：四段补零后比较（192.168.0.9 排在 192.168.0.10 前面）；空 IP / 解析不了排最后。
+         合法 IP 加 '0' 前缀、待执行 / 非法加 '1' 前缀：排序走 localeCompare('zh')，
+         用 '\uffff' 当哨兵在这个 collation 下反而会排到最前面（实测），用数字前缀才能稳定置后。 */
       function ipSortKey(ip) {
         var p = String(ip || '').split('.');
-        if (p.length !== 4) { return '\uffff' + String(ip || ''); }
+        if (p.length !== 4) { return '1' + String(ip || ''); }
         var out = '';
         for (var i = 0; i < 4; i++) {
           var n = parseInt(p[i], 10);
-          if (isNaN(n)) { return '\uffff' + String(ip || ''); }
+          if (isNaN(n)) { return '1' + String(ip || ''); }
           out += ('000' + n).slice(-3) + '.';
         }
-        return out;
+        return '0' + out;
       }
       /* 排序值：文本列按中文排序，时间列用秒数，未释放实例的执行结束记为 Infinity */
       function sortVal(x, k) {
