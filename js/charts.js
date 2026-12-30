@@ -2159,16 +2159,38 @@
 
     /* 把 288 桶的 5 分钟序列按当前「粒度 × 区间」聚合，返回
      * { labels, pc, pq, c, q, denom, b0, b1, cfg, interval }。
-     * 作用域＝当前选中的资源类型（runnerModelSel，恒为某一条，不提供「全部」）：占用 / 申请卡数取自归档
-     * runner.models[] 的 rc5 / wc5，每个 5 分钟桶就是该时段内申请卡数之和（整数，无小数）。
+     * 作用域＝汇总表当前勾选的资源类型集合（runnerModelSel，数组，至少一条）：所有数字都是所选集合的合计。
+     * 占用 / 申请卡数取自归档 runner.models[] 的 rc5 / wc5，每个 5 分钟桶就是该时段内申请卡数之和（整数，无小数）。
      * 15 / 30 分钟粒度只取时段起点那个 5 分钟桶的瞬时值，不做区间平均——回填数据还原不出
      * 真实执行时长，逐桶平均只会造出「半张卡」这种无意义的小数；每个粒度都是一个精确时刻。
      * pc / pq 是「占该作用域在册总卡数 denom 的百分比」，两段堆叠之和允许超过 100%；
      * c / q 为原始整数卡数，nr / nw 为该时刻运行 / 排队 Job 数（供 tooltip 展示，一个实例 = 一个 Job），
      * b0/b1 记每根柱覆盖的 5 分钟桶下标，供点击下钻反查。 */
+
+    /* 时序图用的「该时刻在册卡数」：把选中机型逐个逐帧相加（一个机型都没有容量快照时返回 null，
+       由调用方用全天在册总数补位；个别机型没有快照时，用它的全天在册卡数补位）。 */
+    function cap5minCardsSum(dayLabel, names, reg) {
+      if (!names || !names.length) { return null; }
+      var s = cap5minOf(dayLabel);
+      var arrs = names.map(function (nm) {
+        return { cards: cap5minCardsOf(dayLabel, nm), fallback: (reg && reg[nm]) || 0 };
+      });
+      if (!arrs.some(function (a) { return !!a.cards; })) { return null; }
+      var out = [];
+      for (var i = 0; i < BUCKETS5; i++) {
+        var fi = s ? cap5minFrameOf(s, i) : -1;
+        var sum = 0;
+        arrs.forEach(function (a) {
+          sum += a.cards ? (fi >= 0 ? (a.cards[fi] || 0) : 0) : a.fallback;
+        });
+        out.push(sum);
+      }
+      return out;
+    }
+
     function runnerSeriesData(st) {
       var models = runnerModels(st);
-      var sel = models.filter(function (m) { return m.name === runnerModelSel; });
+      var sel = models.filter(function (m) { return runnerModelSel.indexOf(m.name) >= 0; });
       var fullC = [], fullQ = [], fullR = [], fullW = [], i;
       for (i = 0; i < BUCKETS5; i++) { fullC.push(0); fullQ.push(0); fullR.push(0); fullW.push(0); }
       sel.forEach(function (m) {
@@ -2179,18 +2201,16 @@
           fullR[i] += rr[i]; fullW[i] += ww[i];
         }
       });
-      /* 分母 = 当前选中车型的在册卡数 */
+      /* 分母 = 当前选中集合的在册卡数合计 */
       var reg = runnerRegCards(st), denom = 0;
       sel.forEach(function (m) { denom += (reg[m.name] || 0); });
       /* 该时刻的具体在册卡数（容量快照）：掉卡会让它小于全天在册数。
-         100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。 */
-      var capS = cap5minOf(days[st.day]);
-      var capCards = cap5minCardsOf(days[st.day], runnerModelSel);
+         100% 参考线与柱子百分比仍按全天在册数 denom 算，不随掉卡抖动。
+         多选时逐机型逐帧相加；一个机型的快照都没有时退回 denom。 */
+      var capCards = cap5minCardsSum(days[st.day], runnerModelSel, reg);
       var cards5 = [];
       for (i = 0; i < BUCKETS5; i++) {
-        if (!capCards) { cards5.push(denom); continue; }
-        var fi = cap5minFrameOf(capS, i);
-        cards5.push(fi >= 0 ? (capCards[fi] || 0) : 0);
+        cards5.push(capCards ? capCards[i] : denom);
       }
       var cfg = GRAN_CFG[runnerGranFor(st.span)] || GRAN_CFG['30'];
       var start = Math.max(0, Math.min(23, st.start)) * 12;
@@ -2241,16 +2261,19 @@
 
     function runnerModels(st) { return runnerOf(days[st.day]).models || []; }
 
-    /* 默认选中汇总表当前排序下的第一行；用户手动点过之后听用户的（排序不会改变已选数据），
-     * 换到该机型不存在的日期时再回落到当天的第一行。 */
+    /* 选中集合的收敛规则：保留「当前勾选 ∩ 当天汇总表的机型」，按当前表格排序顺序排列。
+     * 交集为空（空选、换到机型不存在的日期）时回落到当前排序的第一行，保证渲染后至少有一类。
+     * 用户手动勾选过的（runnerSelUser）只要交集非空就不会被排序变化改写。 */
     function runnerEnsureSel(st) {
       var rows = runnerTableRows(st);
-      if (!rows.length) { runnerModelSel = null; runnerSelUser = false; return; }
-      if (runnerSelUser) {
-        if (rows.some(function (x) { return x.m.name === runnerModelSel; })) { return; }
-        runnerSelUser = false;                     /* 原机型当天不存在 → 回默认 */
+      if (!rows.length) { runnerModelSel = []; runnerSelUser = false; return; }
+      var names = rows.map(function (x) { return x.m.name; });
+      var keep = names.filter(function (n) { return runnerModelSel.indexOf(n) >= 0; });
+      if (!keep.length) {
+        runnerSelUser = false;                     /* 空选 / 原机型当天不存在 → 回默认第一行 */
+        keep = [names[0]];
       }
-      runnerModelSel = rows[0].m.name;
+      runnerModelSel = keep;
     }
 
     /* 各资源类型当天的在册卡数（Σ 各资源池 clusters[].models[].cards）：既是汇总表
@@ -2265,11 +2288,11 @@
       return reg;
     }
 
-    var runnerModelSel = null;            /* 选中的资源类型；渲染后恒为某一条，不提供「全部」 */
+    var runnerModelSel = [];              /* 选中的资源类型集合（多选）；渲染后恒有至少一条，空选时回落排序第一行 */
     var runnerSelUser = false;            /* 用户是否手动改过选择；false = 跟随默认（表格第一行） */
     var runnerDrill = null;               /* 下钻的时段 { b0, b1, label }；null = 未下钻（明细分区收起） */
     var runnerDrillProject = '';          /* 明细表社区筛选；'' = 全部 */
-    var runnerDrillQuery = '';            /* 明细表关键词搜索（项目/仓库/平台/流水线/任务名/标签） */
+    var runnerDrillQuery = '';            /* 明细表关键词搜索（项目/仓库/平台/流水线/任务名/标签/资源类型/IP） */
     var runnerDrillRc = '';               /* 明细表排队根因筛选；'' = 全部，取值 sched / narrow / lack / notin / multi / na */
     var runnerDrillSt = '';               /* 明细表状态筛选；'' = 全部，取值 running / queued */
     var rcRows = [];                      /* 最近一次明细表渲染的行（根因按钮据此取上下文） */
@@ -2459,14 +2482,19 @@
       var body = document.getElementById('runner-table-body');
       if (!body) { return; }
       var rows = runnerTableRows(st);
+      var picked = runnerModelSel || [];
       body.innerHTML = rows.map(function (x) {
         var m = x.m;
+        var on = picked.indexOf(m.name) >= 0;
         var regTxt = '—';
         if (x.regMax > 0) {
           regTxt = (x.regMin !== x.regMax) ? fmt(x.regMin) + '–' + fmt(x.regMax) : fmt(x.regMax);
         }
-        return '<tr' + (m.name === runnerModelSel ? ' class="is-sel"' : '') +
+        return '<tr' + (on ? ' class="is-sel"' : '') +
           ' data-model="' + esc(m.name) + '">' +
+          '<td class="sel-col"><input type="checkbox" class="sel-box" data-sel-model="' + esc(m.name) + '"' +
+            (on ? ' checked' : '') + ' aria-label="勾选资源类型 ' + esc(modelName(m.name)) + '"' +
+            ' title="勾选 / 取消勾选 ' + esc(modelName(m.name)) + '"></td>' +
           '<td' + (modelNote(m.name) ? ' class="mdl-note"' : '') + modelNoteAttr(m.name) + '>' +
             esc(modelName(m.name)) + modelFamilyTag(m.name) + '</td>' +
           '<td class="num">' + fmt(x.running) + '</td>' +
@@ -2478,7 +2506,22 @@
           '<td class="num">' + (x.cap > 0 ? fmt(Math.round(x.cap)) : '—') + '</td>' +
           '<td class="num">' + (x.occ > 0 ? fmt(Math.round(x.occ)) : '—') + '</td>' +
           '</tr>';
-      }).join('') || '<tr><td colspan="9">所选日无 Runner 记录</td></tr>';
+      }).join('') || '<tr><td colspan="10">所选日无 Runner 记录</td></tr>';
+      /* 表头：全选框的勾选 / 半选 / 禁用态 + 「已选 N 类」计数 */
+      var allBox = document.getElementById('runner-sel-all');
+      if (allBox) {
+        allBox.disabled = !rows.length;
+        allBox.checked = rows.length > 0 && picked.length >= rows.length;
+        allBox.indeterminate = picked.length > 0 && picked.length < rows.length;
+      }
+      var cntEl = document.getElementById('runner-sel-count');
+      if (cntEl) {
+        cntEl.textContent = '已选 ' + picked.length + ' 类';
+        cntEl.title = picked.length
+          ? '当前已勾选 ' + picked.length + ' 类：' + picked.map(function (n) { return modelName(n); }).join(' / ') +
+            '；全部取消时回落为排序第一行'
+          : '当前已勾选 0 类：全部取消时回落为排序第一行';
+      }
       syncSortHeaders('runner-table', runnerSortKey, runnerSortDir);
     }
 
@@ -2543,18 +2586,19 @@
       return '';
     }
 
-    /* 时刻执行记录：只看当前选中资源类型的实例，把该时刻仍在运行 / 排队的实例平铺成表，
-       一个实例一行（不再按任务名聚合、不再点击展开）。
+    /* 时刻执行记录：把汇总表当前勾选（runnerModelSel，多选）的全部资源类型的实例合并，按该时刻仍在运行 / 排队的实例平铺成表，
+       一个实例一行（不再按任务名聚合、不再点击展开）。实例只归属它最终落到的机型，多选合并时不会重复。
        行上的项目 / 仓库 / 平台 / 任务名来自实例所属任务（x[6] → tasks[].id）；
        流水线名 / 标签取实例自身字段（x[14] / x[13]），旧日期数据缺 x[14] 时回落到任务上的流水线名。
        实例结构：[运行起, 运行止, 排队起, 排队止, 等待秒, 卡数, 任务id, 实例名, 未释放,
-       run_id, job_external_id, repository_url, job_url, 标签, 流水线名, 集群]（旧日期数据包缺最后一项「集群」），
+       run_id, job_external_id, repository_url, job_url, 标签, 流水线名, 集群, 最终执行节点IP]
+       （旧日期数据包缺「集群」「最终执行节点IP」）；
        时间是相对当天 00:00 CST 的秒数，可跨天为负 / 超过 86400。
        排队时长 = x[4]；执行时长 = x[1] - x[0]（运行中且未释放时加「+」）；
        占用/申请卡数 = x[5]（执行中的实例记占用卡数，排队中的实例记申请卡数）；
        「排队根因」列只对排队中的实例判定：先看任务类型标记（buildkite / buildkitd → 暂未接入联邦；
        vllm / ascend 前缀标签 → 多机非统一调度，这两种不按联邦配置判根因，但也可点开「标签资源现况」弹窗，
-       弹窗按 loose 口径只列当前资源类型的全部机器、只有绿/红两态），再走联邦配置判定
+       弹窗按 loose 口径只列这一行实例所属机型的全部机器、只有绿/红两态），再走联邦配置判定
        （调度异常 / 标签偏窄 / 资源不足，结论按钮点开「标签资源现况」弹窗，复用 #mh-modal），
        其余情况显示 '-' 不可点。 */
     function renderRunnerDrill(st) {
@@ -2566,9 +2610,11 @@
       var rday = runnerOf(day);
       var taskById = {};
       (rday.tasks || []).forEach(function (t) { taskById[t.id] = t; });
-      var modelRow = (rday.models || []).filter(function (m) {
-        return m.name === runnerModelSel;
-      })[0];
+      /* 多选：把当前勾选的全部资源类型的实例合并展示（一个实例只归属它最终落到的机型，不会重复） */
+      var selNames = runnerModelSel || [];
+      var modelRows = (rday.models || []).filter(function (m) {
+        return selNames.indexOf(m.name) >= 0;
+      });
       /* 平台徽标：gitcode / github / codearts，判不出时显示「—」 */
       function platTag(p) {
         if (!p) { return '—'; }
@@ -2649,7 +2695,15 @@
       rcNodes.sort(function (a, b) {
         return String(a.cl).localeCompare(String(b.cl)) || ipCmp(a.ip, b.ip);
       });
-      var rcBase = { day: day, at: atLabel, model: runnerModelSel || '', nodes: rcNodes };
+      /* 「标签资源现况」弹窗的上下文按行携带自己的机型（loose 口径只列这一行机型对应的全部机器），
+         容量快照是当天该时刻的同一份，按机型缓存复用 */
+      var rcBaseByModel = {};
+      function rcBaseOf(model) {
+        if (!rcBaseByModel.hasOwnProperty(model)) {
+          rcBaseByModel[model] = { day: day, at: atLabel, model: model || '', nodes: rcNodes };
+        }
+        return rcBaseByModel[model];
+      }
       /* 按实例开始排队时刻选当时生效的配置版本（排队跨过版本生效时刻的，仍用开始排队那一刻的版本） */
       var rcDayBaseMs = new Date(day + 'T00:00:00+08:00').getTime();
       function rcVersionOf(x) {
@@ -2762,7 +2816,13 @@
         return { key: 'lack', text: '资源不足', rank: 2 };
       }
       var rows = [];
-      ((modelRow && modelRow.inst) || []).forEach(function (x) {
+      /* 多选：按「资源类型 → 该类型的实例」平铺；每个实例只属于它最终落到的那个机型（类型互斥，无需去重） */
+      var entries = [];
+      modelRows.forEach(function (mr) {
+        (mr.inst || []).forEach(function (x) { entries.push({ m: mr, x: x }); });
+      });
+      entries.forEach(function (e) {
+        var x = e.x, mr = e.m;
         var s = instStatus(x, tSec);
         if (s === 'ended') { return; }
         var t = taskById[x[6]] || {};
@@ -2775,6 +2835,8 @@
         var rcJudge = !!(rc && (rc.key === 'sched' || rc.key === 'narrow' || rc.key === 'lack'));
         rows.push({
           x: x, st: s, t: t,
+          model: mr.name,
+          ip: (x.length > 16 && x[16]) ? String(x[16]) : '',
           proj: t.project || '未归属',
           repo: repo,
           plat: plat,
@@ -2795,7 +2857,7 @@
             ctx: rcJudge ? rcLabelCtx(x[13] || '', rcVer) : null,
             ver: rcVer
           } : null,
-          rcBase: rcBase
+          rcBase: rcBaseOf(mr.name)
         });
       });
       syncDrillProjects(rows);
@@ -2809,12 +2871,25 @@
         }
         if (q) {
           var hay = (x.proj + '\n' + x.repo + '\n' + x.plat + '\n' + x.wf + '\n' +
-            x.name + '\n' + x.label + '\n' + (x.rcCtx ? x.rcCtx.text : '')).toLowerCase();
+            x.name + '\n' + x.label + '\n' + (x.rcCtx ? x.rcCtx.text : '') + '\n' +
+            modelName(x.model) + '\n' + x.model + '\n' + x.ip).toLowerCase();
           if (hay.indexOf(q) < 0) { return false; }
         }
         return true;
       });
       function stRank(s) { return s === 'running' ? 0 : 1; }
+      /* IP 排序键：四段补零后比较（192.168.0.9 排在 192.168.0.10 前面）；空 IP / 解析不了排最后 */
+      function ipSortKey(ip) {
+        var p = String(ip || '').split('.');
+        if (p.length !== 4) { return '\uffff' + String(ip || ''); }
+        var out = '';
+        for (var i = 0; i < 4; i++) {
+          var n = parseInt(p[i], 10);
+          if (isNaN(n)) { return '\uffff' + String(ip || ''); }
+          out += ('000' + n).slice(-3) + '.';
+        }
+        return out;
+      }
       /* 排序值：文本列按中文排序，时间列用秒数，未释放实例的执行结束记为 Infinity */
       function sortVal(x, k) {
         if (k === 'proj') { return x.proj; }
@@ -2822,6 +2897,8 @@
         if (k === 'plat') { return x.plat; }
         if (k === 'wf') { return x.wf; }
         if (k === 'name') { return x.name; }
+        if (k === 'model') { return modelName(x.model); }
+        if (k === 'ip') { return ipSortKey(x.ip); }
         if (k === 'label') { return x.label; }
         if (k === 'rc') { return x.rcRank; }
         if (k === 'q') { return x.q; }
@@ -2838,9 +2915,10 @@
           return x.name + '|' + x.label + '|' + x.x[7];
         });
       } else {
-        /* 默认顺序：项目 → 仓库 → 任务名 → 状态（执行在前）→ 排队开始 → 开始执行 → 实例名 */
+        /* 默认顺序：资源类型（机型）→ 项目 → 仓库 → 任务名 → 状态（执行在前）→ 排队开始 → 开始执行 → 实例名 */
         shown.sort(function (a, b) {
-          return a.proj.localeCompare(b.proj, 'zh') ||
+          return modelName(a.model).localeCompare(modelName(b.model), 'zh') ||
+            a.proj.localeCompare(b.proj, 'zh') ||
             a.repo.localeCompare(b.repo, 'zh') ||
             a.name.localeCompare(b.name, 'zh') ||
             stRank(a.st) - stRank(b.st) ||
@@ -2858,6 +2936,17 @@
         if (!url) { return txt; }
         return '<a class="rd-link" href="' + esc(url) + '" target="_blank" ' +
           'rel="noopener noreferrer" title="打开流水线任务">' + txt + '</a>';
+      }
+      /* 最终执行节点 IP：排队中尚未落机 → 灰字「待执行」；旧日期包没有该字段（x.length < 17）→ 「—」；
+         其余直接展示实例的最终执行节点 IP（指示灯图标已去掉） */
+      function ipCell(x, s) {
+        if (s === 'queued') {
+          return '<span class="rd-ip-wait" title="排队中，尚未落到具体机器">待执行</span>';
+        }
+        if (x.x.length < 17 || !x.ip) {
+          return '<span class="rd-ip-na" title="该日期数据包没有「最终执行节点 IP」字段">—</span>';
+        }
+        return esc(x.ip);
       }
       /* 标签单元格：动态标签（归一化命中）在 title 里补一行「归一化 → 标准标签」，鼠标悬停可见 */
       function labelTitle(x) {
@@ -2893,6 +2982,8 @@
           '<td>' + platTag(x.plat) + '</td>' +
           '<td title="' + esc(x.wf) + '">' + esc(x.wf || '—') + '</td>' +
           '<td>' + nameCell(x) + '</td>' +
+          '<td class="rd-model"' + modelNoteAttr(x.model) + '>' + esc(modelName(x.model)) + '</td>' +
+          '<td class="rd-ip">' + ipCell(x, s) + '</td>' +
           '<td class="rd-label" title="' + esc(labelTitle(x)) + '">' + esc(x.label || '-') + '</td>' +
           '<td><span class="rd-st ' + s + '">' + INST_ST_TEXT[s] + '</span></td>' +
           '<td class="rd-rc">' + rcCell(x, idx) + '</td>' +
@@ -2903,7 +2994,7 @@
           '<td class="num">' + execTxt + '</td>' +
           '<td class="num">' + fmt(x.cards) + '</td>' +
           '</tr>';
-      }).join('') || ('<tr><td colspan="14">' +
+      }).join('') || ('<tr><td colspan="16">' +
         (rows.length ? '没有符合筛选条件的实例' : '该时刻没有运行 / 排队实例') + '</td></tr>');
       if (view) { view.scrollTop = keepTop; }
       var nRun = 0, nWait = 0;
@@ -2932,7 +3023,7 @@
          首行用红色加粗整句说明（暂未接入联邦：buildkite任务暂未接入联邦，调度方式未知，近期接入后更新；
          多机非统一调度：多机调度属于业务方脚本调度，可调度资源池和资源类型未知，仅展示当前资源类型的剩余情况）；
          下一行只展示当前资源类型的剩余情况；不展示「判定配置版本」；
-         不展示「标签可达」列（6 列）；数据只列容量快照里当前资源类型（当前选中的资源类型 base.model）的全部机器；
+         不展示「标签可达」列（6 列）；数据只列容量快照里当前资源类型（多选时取这一行实例所属机型 row.model，缺省回落 base.model）的全部机器；
          行态只有绿（单机剩余充足）/ 红（单机剩余不足）两色，排序绿 → 红。 */
     function openRcModal(row) {
       var modal = document.getElementById('mh-modal');
@@ -2941,7 +3032,10 @@
       var c = row.rcCtx, base = row.rcBase, lc = c.ctx;
       var loose = !lc && (c.key === 'notin' || c.key === 'multi');
       if (!lc && !loose) { return; }
-      var curModel = base.model || '';
+      /* 当前资源类型：多选时弹窗跟着「这一行实例」的机型走（loose 口径只列该机型的全部机器） */
+      var curModel = row.model || base.model || '';
+      /* 这一行实例的最终执行节点 IP（旧包没有该字段 → 空串，不标注「实际执行」） */
+      var execIp = (row.x && row.x.length > 16 && row.x[16]) ? String(row.x[16]) : '';
       var nodes = [], modelTxt, poolTxt;
       if (loose) {
         /* loose：没有联邦配置上下文，只按当前资源类型（base.model）列出容量快照里的全部机器，只有绿 / 红两态 */
@@ -2974,11 +3068,17 @@
           String(a.cl).localeCompare(String(b.cl)) ||
           ipCmp(a.ip, b.ip);
       });
+      var anyExec = false;
       var rcRowsHtml = nodes.map(function (p) {
+        /* 这台机器就是该实例实际执行的那台：IP 改品牌色 + 紧跟实心品牌色标签「实际执行」 */
+        var hit = !!execIp && String(p.ip || '') === execIp;
+        if (hit) { anyExec = true; }
         return '<tr class="is-' + p.stateKey + '">' +
           '<td><span class="rc-cl">' + esc(clusterPoolName(p.cl)) + '</span></td>' +
           '<td>' + esc(p.model || '—') + '</td>' +
-          '<td><span class="rc-ip">' + esc(p.ip || '—') + '</span></td>' +
+          '<td><span class="rc-ip' + (hit ? ' rc-ip--exec' : '') + '"' +
+            (hit ? ' title="该实例实际执行的机器"' : '') + '>' + esc(p.ip || '—') + '</span>' +
+            (hit ? '<span class="rc-exec" title="该实例实际执行的机器">实际执行</span>' : '') + '</td>' +
           '<td class="num">' + fmt(p.total) + '</td>' +
           '<td class="num">' + fmt(p.free) + '</td>' +
           (loose ? '' : '<td>' + (p.reach
@@ -3035,6 +3135,10 @@
         : '<span><i style="background:#34A853"></i>可达且单机充足（能申请）</span>' +
           '<span><i style="background:#FAAD14"></i>不可达但单机充足（别的池子有卡，标签没覆盖）</span>' +
           '<span><i style="background:#FF4D4F"></i>该机空闲不足（装不下整实例）</span>';
+      /* 表格里出现了「实际执行」标注时，图例补一项「实际执行节点」解释它 */
+      if (anyExec) {
+        legendHtml += '<span><i style="background:#0969DA"></i>实际执行节点（该实例实际执行的机器）</span>';
+      }
       body.innerHTML =
         '<div class="mh-m-head">' +
           '<div class="mh-m-title">' + esc(labTxt) + '（' + esc(base.day) + ' ' + esc(base.at) + '）' +
@@ -3239,15 +3343,35 @@
         ? '全天'
         : (hourText(st.start) + '–' + hourText(st.end));
       setText('range-runner', day + ' ' + span + ' · ' + sc.gran);
-      setText('runner-scope-label', modelName(runnerModelSel) || '—');
-      applyModelNote(document.getElementById('runner-scope-label'), runnerModelSel);
+      /* 时序图作用域文案：单选显示机型名（并挂机型备注），多选显示「首类 等 N 类」，完整集合放 title */
+      var scopeSel = runnerModelSel || [];
+      var scopeEl = document.getElementById('runner-scope-label');
+      if (scopeSel.length > 1) {
+        setText('runner-scope-label', modelName(scopeSel[0]) + ' 等 ' + scopeSel.length + ' 类');
+        if (scopeEl) {
+          scopeEl.classList.remove('mdl-note');
+          scopeEl.title = '已选集合：' + scopeSel.map(function (n) { return modelName(n); }).join(' / ');
+        }
+      } else {
+        setText('runner-scope-label', modelName(scopeSel[0]) || '—');
+        applyModelNote(scopeEl, scopeSel[0] || '');
+      }
       ensureRunnerCharts();
       if (runnerCharts.series) { runnerCharts.series.setOption(runnerSeriesOption(st), true); }
       runnerApplyView(st);
     }
 
-    /* 表格点击：资源类型行 → 切换上方时序图的作用域；始终保留一条选中，点击已选行不取消。 */
+    /* 表格点击：选择框列 / 整行 → 勾选或取消勾选该资源类型（多选，支持全选 / 取消全选）；
+       允许空选，空选后由 runnerEnsureSel 回落为当前排序第一行。 */
     (function wireRunner() {
+      function toggleModel(name) {
+        var cur = (runnerModelSel || []).slice();
+        var i = cur.indexOf(name);
+        if (i >= 0) { cur.splice(i, 1); } else { cur.push(name); }
+        runnerModelSel = cur;
+        runnerSelUser = cur.length > 0;
+        renderRunner(windowState());
+      }
       function bindModelRows(id) {
         var body = document.getElementById(id);
         if (!body) { return; }
@@ -3257,14 +3381,26 @@
             node = node.parentNode;
           }
           if (!node || node === body) { return; }
-          var name = node.getAttribute('data-model');
-          if (name === runnerModelSel) { return; }   /* 已选中，点击不取消 */
-          runnerModelSel = name;
-          runnerSelUser = true;
-          renderRunner(windowState());
+          toggleModel(node.getAttribute('data-model'));
         });
       }
       bindModelRows('runner-table-body');
+      /* 表头全选框：勾上 = 当天全部资源类型；取消 = 清空，随后回落为排序第一行 */
+      var allBox = document.getElementById('runner-sel-all');
+      if (allBox) {
+        allBox.addEventListener('change', function () {
+          var st = windowState();
+          var names = runnerTableRows(st).map(function (x) { return x.m.name; });
+          if (allBox.checked) {
+            runnerModelSel = names;
+            runnerSelUser = names.length > 0;
+          } else {
+            runnerModelSel = [];
+            runnerSelUser = false;                 /* 空选 → 回落默认第一行 */
+          }
+          renderRunner(st);
+        });
+      }
     })();
 
     /* 粒度切换：5 / 15 / 30 分钟。切换后桶下标失效，顺手收起下钻明细 */
@@ -3345,9 +3481,9 @@
       }
       renderRunnerTable(windowState());
     });
-    /* 明细表：文本列（项目/仓库/平台/流水线名/任务名/标签）首次点击按升序，时间与数值列按降序；
+    /* 明细表：文本列（项目/仓库/平台/流水线名/任务名/资源类型/最终执行节点 IP/标签）首次点击按升序，时间与数值列按降序；
        排队根因按严重度升序（调度异常 → 标签偏窄 → 资源不足 → 暂未接入联邦 → 多机非统一调度 → 不判定），首点即把要看的排前面 */
-    var DRILL_TEXT_SORTS = { proj: 1, repo: 1, plat: 1, wf: 1, name: 1, label: 1, rc: 1 };
+    var DRILL_TEXT_SORTS = { proj: 1, repo: 1, plat: 1, wf: 1, name: 1, model: 1, ip: 1, label: 1, rc: 1 };
     bindSort('runner-drill-table', function (k) {
       if (k === drillSortKey) {
         drillSortDir = drillSortDir === 'asc' ? 'desc' : 'asc';

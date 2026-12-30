@@ -122,7 +122,7 @@
       border-bottom: 1px solid var(--page-border);
     }
     .topbar__inner {
-      width: 80%;
+      width: 85%;
       max-width: none;
       margin: 0 auto;
       min-height: 56px;
@@ -161,7 +161,7 @@
       background: linear-gradient(180deg, var(--page-bg) 0%, var(--page-surface) 100%);
     }
     .filterbar__inner {
-      width: 80%;
+      width: 85%;
       max-width: none;
       margin: 0 auto;
       padding: 8px 0;
@@ -217,7 +217,7 @@
 
     /* === Layout === */
     .page__content {
-      width: 80%;
+      width: 85%;
       max-width: none;
       margin: 0 auto;
       padding-bottom: var(--space-8);
@@ -888,7 +888,7 @@
 
     /* === Footer === */
     footer {
-      width: 80%;
+      width: 85%;
       max-width: none;
       margin: 0 auto;
       padding: var(--space-6) 0 var(--space-7);
@@ -1001,11 +1001,13 @@
       word-break: break-all;
       overflow-wrap: anywhere;
     }
-    /* 时刻执行记录：项目 / 仓库 / 流水线名 / 任务名允许折行（文件名、任务名可能很长） */
+    /* 时刻执行记录：项目 / 仓库 / 流水线名 / 任务名 / 资源类型允许折行（文件名、任务名可能很长；
+       资源类型插在任务名之后成为第 6 列，其余列序不变） */
     #runner-drill-table th:nth-child(1), #runner-drill-table td:nth-child(1),
     #runner-drill-table th:nth-child(2), #runner-drill-table td:nth-child(2),
     #runner-drill-table th:nth-child(4), #runner-drill-table td:nth-child(4),
-    #runner-drill-table th:nth-child(5), #runner-drill-table td:nth-child(5) {
+    #runner-drill-table th:nth-child(5), #runner-drill-table td:nth-child(5),
+    #runner-drill-table th:nth-child(6), #runner-drill-table td:nth-child(6) {
       white-space: normal;
       word-break: break-all;
       overflow-wrap: anywhere;
@@ -1015,6 +1017,33 @@
     .qtable td.num, .qtable th.num { text-align: right; font-variant-numeric: tabular-nums; }
     .qtable tbody tr:hover { background: var(--page-brand-soft); }
     .qtable tbody tr { cursor: pointer; }
+    /* 资源类型汇总表：首列复选框（选择框列，支持多选 / 全选 / 取消全选） */
+    .qtable th.sel-col, .qtable td.sel-col {
+      text-align: center; padding-left: 8px; padding-right: 4px;
+      white-space: nowrap;
+    }
+    .qtable th.sel-col { cursor: default; }
+    .qtable .sel-box {
+      width: 14px; height: 14px; margin: 0; vertical-align: middle;
+      accent-color: var(--page-brand); cursor: pointer;
+    }
+    .qtable .sel-box:disabled { cursor: default; }
+    /* 表头「已选 N 类」计数徽标 */
+    .qtable .sel-count {
+      margin-left: 6px; padding: 0 6px; border-radius: var(--radius-pill);
+      background: var(--page-brand-soft); color: var(--page-brand-text);
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
+    /* 时刻执行记录：最终执行节点 IP 列（等宽数字，不折行）；排队中显示灰色「待执行」 */
+    #runner-drill-table td.rd-ip {
+      font-family: var(--font-mono); font-size: 12px; color: var(--page-text);
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    #runner-drill-table td.rd-ip .rd-ip-wait {
+      font-family: var(--font-sans); font-size: 12px; color: var(--page-text-muted);
+    }
+    #runner-drill-table td.rd-ip .rd-ip-na { color: var(--page-text-disabled); }
+    #runner-drill-table td.rd-model { font-weight: 600; }
     .qtable tbody tr.is-sel { background: var(--page-brand-soft-strong); }
     /* 时刻执行记录：一个实例一行平铺（不再按任务名聚合 / 不再点击展开），行不可点选 */
     #runner-drill-table tbody tr { cursor: default; }
@@ -1074,6 +1103,13 @@
     /* 资源池列改为 openLibing 官方池名（较长）：允许折行，别把弹窗表格撑横 */
     .rc-table tbody td .rc-cl { display: block; max-width: 220px; white-space: normal; word-break: break-word; line-height: 1.35; }
     .rc-table .rc-ip { font-family: var(--font-mono); font-size: 12px; color: var(--page-text-secondary); font-variant-numeric: tabular-nums; }
+    /* 「实际执行」：这个实例最终落到的那台机器（按实例的最终执行节点 IP 命中）：IP 改品牌色 + 实心品牌色标签 */
+    .rc-table .rc-ip.rc-ip--exec { color: var(--page-brand); font-weight: 600; }
+    .rc-table .rc-exec {
+      display: inline-block; margin-left: 6px; padding: 0 6px;
+      border-radius: var(--radius-pill); background: var(--page-brand); color: #fff;
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
     .rc-table tbody tr.is-ok > td:first-child { box-shadow: inset 3px 0 0 #34A853; }
     .rc-table tbody tr.is-warn > td:first-child { box-shadow: inset 3px 0 0 #FAAD14; }
     .rc-table tbody tr.is-short > td:first-child { box-shadow: inset 3px 0 0 #FF4D4F; }
@@ -1451,19 +1487,23 @@
             <div class="q-scroll" id="runner-models-view">
               <table class="qtable" id="runner-table">
                 <colgroup>
-                  <col style="width:22%">
+                  <col style="width:8%">
+                  <col style="width:16%">
+                  <col style="width:8%">
+                  <col style="width:8%">
+                  <col style="width:11%">
+                  <col style="width:11%">
+                  <col style="width:11%">
                   <col style="width:9%">
                   <col style="width:9%">
-                  <col style="width:12%">
-                  <col style="width:12%">
-                  <col style="width:12%">
-                  <col style="width:8%">
-                  <col style="width:8%">
-                  <col style="width:8%">
+                  <col style="width:9%">
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>资源类型</th>
+                    <th class="sel-col" title="勾选要看时序图 / 下钻明细的资源类型（可多选）；点整行同样切换">
+                      <input type="checkbox" class="sel-box" id="runner-sel-all" aria-label="全选 / 取消全选资源类型" title="全选 / 取消全选">
+                    </th>
+                    <th>资源类型<span class="sel-count" id="runner-sel-count" title="当前已勾选的资源类型数；至少保留 1 类，全部取消时回落到排序第一行">已选 1 类</span></th>
                     <th class="num sortable" data-sort="running" title="该时段内运行或排队过的 Job 数（一个实例 = 一个 Job，不按任务名聚合）">执行 Job 数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="waiting" title="执行 Job 数中产生过排队的 Job 数（按实例计数）">排队 Job 数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="avg">平均等待时长<span class="sort-arrow"></span></th>
@@ -1535,26 +1575,28 @@
                     </select>
                   </span>
                   <input class="slot-input drill-search" id="runner-drill-search" type="search"
-                         placeholder="搜索项目 / 仓库 / 平台 / 流水线 / 任务名 / 标签" aria-label="搜索项目、仓库、平台、流水线、任务名或标签" autocomplete="off">
+                         placeholder="搜索项目 / 仓库 / 平台 / 流水线 / 任务名 / 资源类型 / IP" aria-label="搜索项目、仓库、平台、流水线、任务名、标签、资源类型或 IP" autocomplete="off">
                 </div>
               </div>
             </figcaption>
             <div class="q-scroll" id="runner-drill-view">
               <table class="qtable" id="runner-drill-table">
                 <colgroup>
-                  <col style="width:5.5%">
-                  <col style="width:8.5%">
-                  <col style="width:5.5%">
-                  <col style="width:10%">
-                  <col style="width:10.5%">
-                  <col style="width:9.5%">
+                  <col style="width:4%">
+                  <col style="width:7%">
                   <col style="width:4.5%">
                   <col style="width:8.5%">
                   <col style="width:8%">
+                  <col style="width:7%">
+                  <col style="width:9%">
                   <col style="width:8%">
-                  <col style="width:8%">
-                  <col style="width:4.5%">
-                  <col style="width:5%">
+                  <col style="width:4%">
+                  <col style="width:6.3%">
+                  <col style="width:7.3%">
+                  <col style="width:7.3%">
+                  <col style="width:7.3%">
+                  <col style="width:3.8%">
+                  <col style="width:4%">
                   <col style="width:4%">
                 </colgroup>
                 <thead>
@@ -1564,6 +1606,8 @@
                     <th class="sortable" data-sort="plat">平台<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="wf">流水线名<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="name">任务名<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="model" title="资源类型：实例最终落到的机器机型（按最终执行节点 IP 的唯一归属，一个实例只算一个机型；已选多类时各类实例合并列出）">资源类型<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="ip" title="最终执行节点 IP：实例实际执行的那台机器（实例的最终执行节点 IP）；排队中尚未执行显示灰色「待执行」；旧数据包没有该字段显示 —">最终执行节点 IP<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="label">标签<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="st">状态<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="rc" title="可调度资源完全由联邦调度配置决定（标签=scaleSet → members+nodeSelector → 资源池+机型 → 在容量快照里按资源池名与资源类型找机器）。仅对排队中的实例判定，先标任务类型：buildkite / buildkitd 任务标「暂未接入联邦」（还没接入联邦统一调度）；标签以 vllm / ascend 开头的标「多机非统一调度」（一个任务跨多机、由任务自身编排，不按单机标签判定）。这两种不按联邦配置判根因，但同样可点开弹窗：可调度资源池 / 资源类型显示未知，只列当前资源类型的全部机器、不展示「标签可达」列，行态只有绿（单机充足）/ 红（单机不足）。其余再判三种根因：调度异常＝标签可达的机器（命中标签 rules）里有空闲充足的却仍在排队；标签偏窄＝标签可达的机器都装不下，但同机型在标签未覆盖的资源池里有空闲充足的机器（别的池子有卡、标签选不到）；资源不足＝标签可达的机器都装不下，同机型的其它池子也没有空闲充足的。标签没指定的机型不参与判定、弹窗也不展示。执行中 / 标签不在联邦配置里不判定（显示 -）；带随机后缀或作业 id 的动态标签先按 meta.labelRules 归一化到标准 scaleSet 再走同一套判定（弹窗会写明命中的规则与映射目标）。点击任一结论可查看该标签此刻的资源现况">排队根因<span class="sort-arrow"></span></th>
