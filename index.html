@@ -318,6 +318,9 @@
       gap: var(--space-3);
     }
     .fig-split > div:first-child { min-width: 0; }
+    /* 运行 / 排队时序作用域：列出勾选的全部资源类型，字号小一号、强制单行不折行（超长时省略号，完整集合在 title） */
+    .runner-series-h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #runner-scope-label { font-size: 11.5px; font-weight: 600; white-space: nowrap; }
     /* 时间粒度切换：5 / 15 / 30 分钟 */
     .gran-switch {
       display: inline-flex;
@@ -1034,13 +1037,10 @@
       background: var(--page-brand-soft); color: var(--page-brand-text);
       font-size: 11px; font-weight: 600; white-space: nowrap;
     }
-    /* 时刻执行记录：最终执行节点 IP 列（等宽数字，不折行）；排队中显示灰色「待执行」 */
+    /* 时刻执行记录：最终执行节点 IP 列（等宽数字，不折行）；执行中 / 排队中都展示实例的最终执行节点 IP，旧包没有该字段显示 — */
     #runner-drill-table td.rd-ip {
       font-family: var(--font-mono); font-size: 12px; color: var(--page-text);
       font-variant-numeric: tabular-nums; white-space: nowrap;
-    }
-    #runner-drill-table td.rd-ip .rd-ip-wait {
-      font-family: var(--font-sans); font-size: 12px; color: var(--page-text-muted);
     }
     #runner-drill-table td.rd-ip .rd-ip-na { color: var(--page-text-disabled); }
     #runner-drill-table td.rd-model { font-weight: 600; }
@@ -1503,7 +1503,7 @@
                     <th class="sel-col" title="勾选要看时序图 / 下钻明细的资源类型（可多选）；点整行同样切换">
                       <input type="checkbox" class="sel-box" id="runner-sel-all" aria-label="全选 / 取消全选资源类型" title="全选 / 取消全选">
                     </th>
-                    <th>资源类型<span class="sel-count" id="runner-sel-count" title="当前已勾选的资源类型数；至少保留 1 类，全部取消时回落到排序第一行">已选 1 类</span></th>
+                    <th>资源类型<span class="sel-count" id="runner-sel-count" title="当前已勾选的资源类型数；可全部取消（空选时隐藏运行 / 排队时序）">已选 1 类</span></th>
                     <th class="num sortable" data-sort="running" title="该时段内运行或排队过的 Job 数（一个实例 = 一个 Job，不按任务名聚合）">执行 Job 数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="waiting" title="执行 Job 数中产生过排队的 Job 数（按实例计数）">排队 Job 数<span class="sort-arrow"></span></th>
                     <th class="num sortable" data-sort="avg">平均等待时长<span class="sort-arrow"></span></th>
@@ -1520,13 +1520,13 @@
           </div>
         </section>
 
-        <section class="section">
+        <section class="section" id="runner-series-section">
           <div class="charts-grid">
             <figure class="panel">
               <figcaption>
                 <div class="fig-split">
                   <div>
-                    <h3>运行 / 排队时序 · <span id="runner-scope-label">—</span>（<span id="range-runner">—</span>）</h3>
+                    <h3 class="runner-series-h3">运行 / 排队时序 · <span id="runner-scope-label">—</span>（<span id="range-runner">—</span>）</h3>
                   </div>
                   <div class="gran-switch" id="runner-gran" role="group" aria-label="时间粒度">
                     <button type="button" data-gran="5" aria-pressed="false">5 分钟</button>
@@ -1587,9 +1587,9 @@
                   <col style="width:4.5%">
                   <col style="width:8.5%">
                   <col style="width:8%">
+                  <col style="width:8%">
                   <col style="width:7%">
                   <col style="width:9%">
-                  <col style="width:8%">
                   <col style="width:4%">
                   <col style="width:6.3%">
                   <col style="width:7.3%">
@@ -1606,9 +1606,9 @@
                     <th class="sortable" data-sort="plat">平台<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="wf">流水线名<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="name">任务名<span class="sort-arrow"></span></th>
-                    <th class="sortable" data-sort="model" title="资源类型：实例最终落到的机器机型（按最终执行节点 IP 的唯一归属，一个实例只算一个机型；已选多类时各类实例合并列出）">资源类型<span class="sort-arrow"></span></th>
-                    <th class="sortable" data-sort="ip" title="最终执行节点 IP：实例实际执行的那台机器（实例的最终执行节点 IP）；排队中尚未执行显示灰色「待执行」；旧数据包没有该字段显示 —">最终执行节点 IP<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="label">标签<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="model" title="资源类型：实例最终落到的机器机型（按最终执行节点 IP 的唯一归属，一个实例只算一个机型；已选多类时各类实例合并列出）">资源类型<span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="ip" title="最终执行节点 IP：实例实际执行的那台机器（实例的最终执行节点 IP）；执行中与排队中的实例都展示具体 IP；旧数据包没有该字段显示 —">最终执行节点 IP<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="st">状态<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="rc" title="可调度资源完全由联邦调度配置决定（标签=scaleSet → members+nodeSelector → 资源池+机型 → 在容量快照里按资源池名与资源类型找机器）。仅对排队中的实例判定，先标任务类型：buildkite / buildkitd 任务标「暂未接入联邦」（还没接入联邦统一调度）；标签以 vllm / ascend 开头的标「多机非统一调度」（一个任务跨多机、由任务自身编排，不按单机标签判定）。这两种不按联邦配置判根因，但同样可点开弹窗：可调度资源池 / 资源类型显示未知，只列当前资源类型的全部机器、不展示「标签可达」列，行态只有绿（单机充足）/ 红（单机不足）。其余再判三种根因：调度异常＝标签可达的机器（命中标签 rules）里有空闲充足的却仍在排队；标签偏窄＝标签可达的机器都装不下，但同机型在标签未覆盖的资源池里有空闲充足的机器（别的池子有卡、标签选不到）；资源不足＝标签可达的机器都装不下，同机型的其它池子也没有空闲充足的。标签没指定的机型不参与判定、弹窗也不展示。执行中 / 标签不在联邦配置里不判定（显示 -）；带随机后缀或作业 id 的动态标签先按 meta.labelRules 归一化到标准 scaleSet 再走同一套判定（弹窗会写明命中的规则与映射目标）。点击任一结论可查看该标签此刻的资源现况">排队根因<span class="sort-arrow"></span></th>
                     <th class="sortable" data-sort="q">排队开始<span class="sort-arrow"></span></th>

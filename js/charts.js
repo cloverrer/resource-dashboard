@@ -2262,15 +2262,20 @@
     function runnerModels(st) { return runnerOf(days[st.day]).models || []; }
 
     /* 选中集合的收敛规则：保留「当前勾选 ∩ 当天汇总表的机型」，按当前表格排序顺序排列。
-     * 交集为空（空选、换到机型不存在的日期）时回落到当前排序的第一行，保证渲染后至少有一类。
-     * 用户手动勾选过的（runnerSelUser）只要交集非空就不会被排序变化改写。 */
+     * 用户没动过选择（runnerSelUser=false）→ 默认勾选当前排序的第一行；
+     * 用户手动改过（runnerSelUser=true）→ 尊重用户选择，允许空选（空选时隐藏运行 / 排队时序）；
+     * 唯一例外：用户选了非空集合、但换到这些机型都不存在的日期 → 回落为当天排序第一行。 */
     function runnerEnsureSel(st) {
       var rows = runnerTableRows(st);
-      if (!rows.length) { runnerModelSel = []; runnerSelUser = false; return; }
+      if (!rows.length) { runnerModelSel = []; return; }
       var names = rows.map(function (x) { return x.m.name; });
+      if (!runnerSelUser) {
+        runnerModelSel = [names[0]];
+        return;
+      }
       var keep = names.filter(function (n) { return runnerModelSel.indexOf(n) >= 0; });
-      if (!keep.length) {
-        runnerSelUser = false;                     /* 空选 / 原机型当天不存在 → 回默认第一行 */
+      if (!keep.length && (runnerModelSel || []).length) {
+        runnerSelUser = false;                     /* 选中的机型当天不存在 → 回默认第一行 */
         keep = [names[0]];
       }
       runnerModelSel = keep;
@@ -2288,8 +2293,8 @@
       return reg;
     }
 
-    var runnerModelSel = [];              /* 选中的资源类型集合（多选）；渲染后恒有至少一条，空选时回落排序第一行 */
-    var runnerSelUser = false;            /* 用户是否手动改过选择；false = 跟随默认（表格第一行） */
+    var runnerModelSel = [];              /* 选中的资源类型集合（多选）；默认勾选排序第一行，用户可全部取消（空选） */
+    var runnerSelUser = false;            /* 用户是否手动改过选择；false = 跟随默认（排序第一行），true = 尊重用户（含空选） */
     var runnerDrill = null;               /* 下钻的时段 { b0, b1, label }；null = 未下钻（明细分区收起） */
     var runnerDrillProject = '';          /* 明细表社区筛选；'' = 全部 */
     var runnerDrillQuery = '';            /* 明细表关键词搜索（项目/仓库/平台/流水线/任务名/标签/资源类型/IP） */
@@ -2516,11 +2521,11 @@
       }
       var cntEl = document.getElementById('runner-sel-count');
       if (cntEl) {
-        cntEl.textContent = '已选 ' + picked.length + ' 类';
+        cntEl.textContent = picked.length ? ('已选 ' + picked.length + ' 类') : '未选';
         cntEl.title = picked.length
           ? '当前已勾选 ' + picked.length + ' 类：' + picked.map(function (n) { return modelName(n); }).join(' / ') +
-            '；全部取消时回落为排序第一行'
-          : '当前已勾选 0 类：全部取消时回落为排序第一行';
+            '；全部取消即空选，运行 / 排队时序会隐藏'
+          : '当前未选任何资源类型（空选）：运行 / 排队时序已隐藏，重新勾选即可恢复';
       }
       syncSortHeaders('runner-table', runnerSortKey, runnerSortDir);
     }
@@ -2879,7 +2884,7 @@
       });
       function stRank(s) { return s === 'running' ? 0 : 1; }
       /* IP 排序键：四段补零后比较（192.168.0.9 排在 192.168.0.10 前面）；空 IP / 解析不了排最后。
-         合法 IP 加 '0' 前缀、待执行 / 非法加 '1' 前缀：排序走 localeCompare('zh')，
+         合法 IP 加 '0' 前缀、非法加 '1' 前缀：排序走 localeCompare('zh')，
          用 '\uffff' 当哨兵在这个 collation 下反而会排到最前面（实测），用数字前缀才能稳定置后。 */
       function ipSortKey(ip) {
         var p = String(ip || '').split('.');
@@ -2900,7 +2905,11 @@
         if (k === 'wf') { return x.wf; }
         if (k === 'name') { return x.name; }
         if (k === 'model') { return modelName(x.model); }
-        if (k === 'ip') { return ipSortKey(x.ip); }
+        /* 与展示一致：执行中 / 排队中都有具体 IP → 按真实 IP 排；旧包缺字段显示「—」→ 置后 */
+        if (k === 'ip') {
+          if (x.x.length < 17 || !x.ip) { return '1—'; }
+          return ipSortKey(x.ip);
+        }
         if (k === 'label') { return x.label; }
         if (k === 'rc') { return x.rcRank; }
         if (k === 'q') { return x.q; }
@@ -2939,16 +2948,13 @@
         return '<a class="rd-link" href="' + esc(url) + '" target="_blank" ' +
           'rel="noopener noreferrer" title="打开流水线任务">' + txt + '</a>';
       }
-      /* 最终执行节点 IP：排队中尚未落机 → 灰字「待执行」；旧日期包没有该字段（x.length < 17）→ 「—」；
-         其余直接展示实例的最终执行节点 IP（指示灯图标已去掉） */
+      /* 最终执行节点 IP：执行中与排队中都展示实例的最终执行节点 IP（排队中的实例也已带上最终执行节点 IP）；
+         旧日期包没有该字段（x.length < 17）→ 「—」 */
       function ipCell(x, s) {
-        if (s === 'queued') {
-          return '<span class="rd-ip-wait" title="排队中，尚未落到具体机器">待执行</span>';
-        }
         if (x.x.length < 17 || !x.ip) {
           return '<span class="rd-ip-na" title="该日期数据包没有「最终执行节点 IP」字段">—</span>';
         }
-        return esc(x.ip);
+        return '<span title="最终执行节点 IP（' + (s === 'queued' ? '排队中，尚未开始执行' : '执行中') + '）">' + esc(x.ip) + '</span>';
       }
       /* 标签单元格：动态标签（归一化命中）在 title 里补一行「归一化 → 标准标签」，鼠标悬停可见 */
       function labelTitle(x) {
@@ -2984,9 +2990,9 @@
           '<td>' + platTag(x.plat) + '</td>' +
           '<td title="' + esc(x.wf) + '">' + esc(x.wf || '—') + '</td>' +
           '<td>' + nameCell(x) + '</td>' +
+          '<td class="rd-label" title="' + esc(labelTitle(x)) + '">' + esc(x.label || '-') + '</td>' +
           '<td class="rd-model"' + modelNoteAttr(x.model) + '>' + esc(modelName(x.model)) + '</td>' +
           '<td class="rd-ip">' + ipCell(x, s) + '</td>' +
-          '<td class="rd-label" title="' + esc(labelTitle(x)) + '">' + esc(x.label || '-') + '</td>' +
           '<td><span class="rd-st ' + s + '">' + INST_ST_TEXT[s] + '</span></td>' +
           '<td class="rd-rc">' + rcCell(x, idx) + '</td>' +
           '<td>' + qTxt + '</td>' +
@@ -3345,33 +3351,53 @@
         ? '全天'
         : (hourText(st.start) + '–' + hourText(st.end));
       setText('range-runner', day + ' ' + span + ' · ' + sc.gran);
-      /* 时序图作用域文案：单选显示机型名（并挂机型备注），多选显示「首类 等 N 类」，完整集合放 title */
+      /* 时序图作用域文案：列出勾选的全部资源类型（小字号单行展示，不再用「首类 等 N 类」）；
+         空选时整块隐藏「运行 / 排队时序」并收起时刻下钻，汇总表照常显示（只是全部未勾选） */
       var scopeSel = runnerModelSel || [];
       var scopeEl = document.getElementById('runner-scope-label');
-      if (scopeSel.length > 1) {
-        setText('runner-scope-label', modelName(scopeSel[0]) + ' 等 ' + scopeSel.length + ' 类');
+      var seriesSec = document.getElementById('runner-series-section');
+      if (!scopeSel.length) {
+        if (seriesSec) { seriesSec.hidden = true; }
+        runnerDrill = null;
+        setText('runner-scope-label', '—');
         if (scopeEl) {
           scopeEl.classList.remove('mdl-note');
-          scopeEl.title = '已选集合：' + scopeSel.map(function (n) { return modelName(n); }).join(' / ');
+          scopeEl.removeAttribute('title');
         }
-      } else {
-        setText('runner-scope-label', modelName(scopeSel[0]) || '—');
-        applyModelNote(scopeEl, scopeSel[0] || '');
+        runnerApplyView(st);
+        return;
+      }
+      if (seriesSec) { seriesSec.hidden = false; }
+      setText('runner-scope-label', scopeSel.map(function (n) { return modelName(n); }).join(' / '));
+      if (scopeEl) {
+        if (scopeSel.length === 1) {
+          applyModelNote(scopeEl, scopeSel[0] || '');
+          scopeEl.title = '已选资源类型：' + modelName(scopeSel[0]) +
+            (modelNote(scopeSel[0]) ? ('（' + modelNote(scopeSel[0]) + '）') : '');
+        } else {
+          scopeEl.classList.remove('mdl-note');
+          scopeEl.title = '已选 ' + scopeSel.length + ' 类：' +
+            scopeSel.map(function (n) { return modelName(n); }).join(' / ');
+        }
       }
       ensureRunnerCharts();
-      if (runnerCharts.series) { runnerCharts.series.setOption(runnerSeriesOption(st), true); }
+      if (runnerCharts.series) {
+        runnerCharts.series.setOption(runnerSeriesOption(st), true);
+        /* 空选隐藏后重新勾选时容器刚恢复显示，需要重新量一次宽高，避免柱子仍按 0 宽渲染 */
+        if (runnerCharts.series.resize) { runnerCharts.series.resize(); }
+      }
       runnerApplyView(st);
     }
 
     /* 表格点击：选择框列 / 整行 → 勾选或取消勾选该资源类型（多选，支持全选 / 取消全选）；
-       允许空选，空选后由 runnerEnsureSel 回落为当前排序第一行。 */
+       允许空选：空选后不再回落，运行 / 排队时序整块隐藏，直到重新勾选。 */
     (function wireRunner() {
       function toggleModel(name) {
         var cur = (runnerModelSel || []).slice();
         var i = cur.indexOf(name);
         if (i >= 0) { cur.splice(i, 1); } else { cur.push(name); }
         runnerModelSel = cur;
-        runnerSelUser = cur.length > 0;
+        runnerSelUser = true;
         renderRunner(windowState());
       }
       function bindModelRows(id) {
@@ -3387,7 +3413,7 @@
         });
       }
       bindModelRows('runner-table-body');
-      /* 表头全选框：勾上 = 当天全部资源类型；取消 = 清空，随后回落为排序第一行 */
+      /* 表头全选框：勾上 = 当天全部资源类型；取消 = 清空（空选，隐藏运行 / 排队时序） */
       var allBox = document.getElementById('runner-sel-all');
       if (allBox) {
         allBox.addEventListener('change', function () {
@@ -3395,11 +3421,10 @@
           var names = runnerTableRows(st).map(function (x) { return x.m.name; });
           if (allBox.checked) {
             runnerModelSel = names;
-            runnerSelUser = names.length > 0;
           } else {
             runnerModelSel = [];
-            runnerSelUser = false;                 /* 空选 → 回落默认第一行 */
           }
+          runnerSelUser = true;                    /* 全选 / 取消全选都是用户的显式选择（含空选） */
           renderRunner(st);
         });
       }
